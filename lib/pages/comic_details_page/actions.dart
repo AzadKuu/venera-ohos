@@ -1,6 +1,8 @@
 part of 'comic_page.dart';
 
 abstract mixin class _ComicPageActions {
+  bool get mounted;
+
   void update();
 
   ComicDetails get comic;
@@ -8,6 +10,16 @@ abstract mixin class _ComicPageActions {
   ComicSource get comicSource => ComicSource.find(comic.sourceKey)!;
 
   History? get history;
+
+  set history(History? value);
+
+  /// Whether a reader opened from this page is currently on the navigation
+  /// stack. History notifications are ignored while reading so they cannot
+  /// replace the instance the reader is mutating (sync reloads clear the
+  /// in-memory cache and would otherwise hand us an older database row).
+  bool isReading = false;
+
+  bool _isOpeningReader = false;
 
   bool isLiking = false;
 
@@ -103,17 +115,45 @@ abstract mixin class _ComicPageActions {
   /// [page] the page number, start from 1
   ///
   /// [group] the chapter group number, start from 1
-  void read([int? ep, int? page, int? group]) {
-    // 原生阅读器：鸿蒙平台 + 设置开关 + 本地漫画时，使用 ArkTS 原生阅读器。
-    if (NativeReader.isAvailable && comic.comicType == ComicType.local) {
-      _openNativeReader(ep, page, group);
-      return;
+  Future<void> read([int? ep, int? page, int? group]) async {
+    if (_isOpeningReader) return;
+    _isOpeningReader = true;
+    try {
+      final latestHistory = HistoryManager().findLatest(
+        history,
+        comic.id,
+        comic.comicType,
+      );
+      if (!mounted || !App.rootContext.mounted) return;
+      // Share the exact instance with the reader. The reader mutates it on every
+      // page turn, so this page (and Continue) sees the new progress immediately
+      // when the reader is popped, even before the debounced database write.
+      final readerHistory =
+          latestHistory ?? History.fromModel(model: comic, ep: 0, page: 0);
+      history = readerHistory;
+      isReading = true;
+      try {
+        // 原生阅读器：鸿蒙平台 + 设置开关 + 本地漫画时，使用 ArkTS 原生阅读器。
+        if (NativeReader.isAvailable && comic.comicType == ComicType.local) {
+          final opened = await _openNativeReader(ep, page, group);
+          if (opened) {
+            return;
+          }
+        }
+        await _openFlutterReader(ep, page, group, readerHistory);
+      } finally {
+        isReading = false;
+        onReadEnd();
+      }
+    } finally {
+      _isOpeningReader = false;
     }
-    _openFlutterReader(ep, page, group);
   }
 
   /// 打开原生阅读器（ArkTS + @ohos/imageknifepro + AI 超分）。
-  void _openNativeReader([int? ep, int? page, int? group]) async {
+  ///
+  /// 返回 true 表示已成功打开原生阅读器，false 时由调用方回退到 Flutter 阅读器。
+  Future<bool> _openNativeReader([int? ep, int? page, int? group]) async {
     final chapterEp = ep ?? 1;
     try {
       final images = await LocalManager().getImages(
@@ -122,15 +162,15 @@ abstract mixin class _ComicPageActions {
         chapterEp,
       );
       if (images.isEmpty) {
-        _openFlutterReader(ep, page, group);
-        return;
+        return false;
       }
       final initialPage = (page != null && page > 0) ? page - 1 : 0;
       final enableAiSuperResolution =
           appdata.settings['enableAiSuperResolution'] == true;
-      final readerMode = appdata.settings['readerMode'] as String? ?? 'galleryLeftToRight';
+      final readerMode =
+          appdata.settings['readerMode'] as String? ?? 'galleryLeftToRight';
       final limitImageWidth = appdata.settings['limitImageWidth'] == true;
-      final opened = await NativeReader.open(
+      return await NativeReader.open(
         images: images,
         initialPage: initialPage,
         title: comic.title,
@@ -138,42 +178,44 @@ abstract mixin class _ComicPageActions {
         readerMode: readerMode,
         limitImageWidth: limitImageWidth,
       );
-      if (!opened) {
-        // 原生阅读器打开失败，fallback 到 Flutter 阅读器
-        _openFlutterReader(ep, page, group);
-      }
     } catch (e) {
       Log.error("ComicPage", "native reader failed, fallback: $e");
-      _openFlutterReader(ep, page, group);
+      return false;
     }
   }
 
   /// 打开 Flutter 阅读器（原有逻辑）。
-  void _openFlutterReader([int? ep, int? page, int? group]) {
-    App.rootContext
-        .to(
-          () => Reader(
-            type: comic.comicType,
-            cid: comic.id,
-            name: comic.title,
-            chapters: comic.chapters,
-            initialChapter: ep,
-            initialPage: page,
-            initialChapterGroup: group,
-            history: history ?? History.fromModel(model: comic, ep: 0, page: 0),
-            author: comic.findAuthor() ?? '',
-            tags: comic.plainTags,
-          ),
-        )
-        .then((_) {
-          onReadEnd();
-        });
+  Future<void> _openFlutterReader(
+    int? ep,
+    int? page,
+    int? group,
+    History readerHistory,
+  ) async {
+    await App.rootContext.to(
+      () => Reader(
+        type: comic.comicType,
+        cid: comic.id,
+        name: comic.title,
+        chapters: comic.chapters,
+        initialChapter: ep,
+        initialPage: page,
+        initialChapterGroup: group,
+        history: readerHistory,
+        author: comic.findAuthor() ?? '',
+        tags: comic.plainTags,
+      ),
+    );
   }
 
   void continueRead() {
-    var ep = history?.ep ?? 1;
-    var page = history?.page ?? 1;
-    var group = history?.group ?? 1;
+    final latest = HistoryManager().findLatest(
+      history,
+      comic.id,
+      comic.comicType,
+    );
+    var ep = latest?.ep ?? 1;
+    var page = latest?.page ?? 1;
+    var group = latest?.group ?? 1;
     read(ep, page, group);
   }
 
