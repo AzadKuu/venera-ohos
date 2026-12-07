@@ -69,7 +69,7 @@ class NaviPane extends StatefulWidget {
 typedef NaviItemTapListener = void Function(int);
 
 class NaviPaneState extends State<NaviPane>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   bool _canPop = true;
 
   late int _currentPage = widget.initialPage;
