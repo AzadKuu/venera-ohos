@@ -7,11 +7,11 @@
         "material": {
           "certpath": "C:\\Users\\30923\\.ohos\\config\\default_ohos_5zPIaDXDzReDYjCrBs8a0dVUjGAsDRU4x9Gq-nerzFY=.cer",
           "keyAlias": "debugKey",
-          "keyPassword": "0000001AD9EC637763942235F67A12E829E8266F1BFEBBCAA1EFFA09032F0D7C16A88C0E5C7F85D51FB0",
+          "keyPassword": "0000001B5C6658C7D0110A948F6D4B920081771180291A1B82363CCE18B0D6E2E18FBD8230FA633D8739C2",
           "profile": "C:\\Users\\30923\\.ohos\\config\\default_ohos_5zPIaDXDzReDYjCrBs8a0dVUjGAsDRU4x9Gq-nerzFY=.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "C:\\Users\\30923\\.ohos\\config\\default_ohos_5zPIaDXDzReDYjCrBs8a0dVUjGAsDRU4x9Gq-nerzFY=.p12",
-          "storePassword": "0000001A40ADE210017154D4C48E8379687EA19134E2390FB5193D626A09AF9E07483C52EA08BDA1DBE0"
+          "storePassword": "0000001B29DE521772D8EAEC5DE613A26B8EC49A96F07851A2A03957E48366EC8B250227E8F0468CF549E8"
         }
       }
     ],
