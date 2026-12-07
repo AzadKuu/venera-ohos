@@ -456,4 +456,42 @@ void main() {
       expect(json['comics'], isEmpty);
     });
   });
+
+  group('ComicExporter.sanitizeExportDirectoryName', () {
+    test('keeps plain names unchanged', () {
+      expect(
+        ComicExporter.sanitizeExportDirectoryName('123_456', fallbackIndex: 1),
+        '123_456',
+      );
+    });
+
+    test('strips path separators from url-like ids', () {
+      final name = ComicExporter.sanitizeExportDirectoryName(
+        'https://e-hentai.org/g/4121750/a67f9cb3f9/_385625716',
+        fallbackIndex: 2,
+      );
+      expect(name, isNot(contains('/')));
+      expect(name, isNot(contains(':')));
+      expect(name, isNotEmpty);
+    });
+
+    test('falls back when nothing is left', () {
+      expect(
+        ComicExporter.sanitizeExportDirectoryName('///', fallbackIndex: 7),
+        'comic_7',
+      );
+      expect(
+        ComicExporter.sanitizeExportDirectoryName('', fallbackIndex: 9),
+        'comic_9',
+      );
+    });
+
+    test('truncates very long names', () {
+      final name = ComicExporter.sanitizeExportDirectoryName(
+        'a' * 400,
+        fallbackIndex: 1,
+      );
+      expect(name.length, lessThanOrEqualTo(120));
+    });
+  });
 }

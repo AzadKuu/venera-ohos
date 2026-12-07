@@ -21,7 +21,7 @@ class ComicExportInfo {
   final int comicType;
   final List<String> downloadedChapters;
   final int createdAt;
-  final String sourceDirectory;
+  String sourceDirectory;
 
   ComicExportInfo({
     required this.id,
@@ -186,6 +186,26 @@ class ComicExporter {
       final exportInfos = comics
           .map((e) => ComicExportInfo.fromLocalComic(e))
           .toList();
+
+      // `sourceDirectory` is used as a single path segment (temporary
+      // directory name and ZIP entry name). Comic ids are free-form and may
+      // contain characters such as `/` (for example a URL), which would turn
+      // the path into a nested one and make the copy fail with
+      // PathNotFoundException. Sanitize it and keep the names unique.
+      final usedDirectoryNames = <String>{};
+      for (var i = 0; i < exportInfos.length; i++) {
+        final name = sanitizeExportDirectoryName(
+          exportInfos[i].sourceDirectory,
+          fallbackIndex: i + 1,
+        );
+        var uniqueName = name;
+        var suffix = 1;
+        while (!usedDirectoryNames.add(uniqueName)) {
+          uniqueName = '${name}_${suffix++}';
+        }
+        exportInfos[i].sourceDirectory = uniqueName;
+      }
+
       final metadata = ComicExportMetadata(
         version: 1,
         exportTime: DateTime.now().toIso8601String(),
@@ -255,6 +275,33 @@ class ComicExporter {
         tempDir.deleteSync(recursive: true);
       }
     }
+  }
+
+  static final _controlChars = RegExp(r'[\x00-\x1f]');
+  static final _repeatedSpaces = RegExp(r'\s+');
+
+  /// 目录名最多保留的长度（留出 `_N` 去重后缀的余量）。
+  static const _maxDirectoryNameLength = 120;
+
+  /// 把漫画目录名规范成合法的单层目录名。
+  ///
+  /// 漫画 id 可能是任意字符串（例如 e-hentai 的 `https://e-hentai.org/g/...`），
+  /// 直接拼进路径会产生多级目录甚至非法目录名。
+  static String sanitizeExportDirectoryName(
+    String raw, {
+    required int fallbackIndex,
+  }) {
+    var name = raw.replaceAll(_controlChars, ' ');
+    try {
+      name = sanitizeFileName(name, maxLength: _maxDirectoryNameLength);
+    } catch (_) {
+      name = '';
+    }
+    name = name.replaceAll(_repeatedSpaces, ' ').trim();
+    if (name.isEmpty) {
+      name = 'comic_$fallbackIndex';
+    }
+    return name;
   }
 
   /// 递归添加目录到 ZIP
