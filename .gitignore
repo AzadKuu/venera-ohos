@@ -63,3 +63,4 @@ harmony_skills/
 # Gradle cache
 **/.gradle/
 _diag/
+dist/
