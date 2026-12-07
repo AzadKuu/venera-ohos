@@ -17,10 +17,11 @@ struct NativeReader {
   @State pageOptions: ImageKnifeOption[] = [];
   @State windowWidthVp: number = 0;
   @State windowHeightVp: number = 0;
-  @State statusBarHeightVp: number = 0;
+  // 安全区域高度：通过 @StorageLink 从 AppStorage 读取初始值（由 EntryAbility 设置），
+  // 同时在 loadWindowSize 中通过 getWindowAvoidArea 动态更新，确保始终准确。
+  @StorageLink('topSafeHeight') statusBarHeightVp: number = 0;
+  @StorageLink('bottomSafeHeight') bottomStatusBarHeightVp: number = 0;
   @State zoomScale: number = 1.0;
-  @State panOffsetX: number = 0;
-  @State panOffsetY: number = 0;
 
   private images: string[] = [];
   private title: string = '';
@@ -32,9 +33,7 @@ struct NativeReader {
   private superResolvedMaps: Map<number, image.PixelMap> = new Map();
   private superResolvedPages: Set<number> = new Set();
   private winInstance: window.Window | null = null;
-  private startZoomScale: number = 1.0;
-  private startPanOffsetX: number = 0;
-  private startPanOffsetY: number = 0;
+  private pageHeights: number[] = [];
 
   private isGallery(): boolean {
     return this.readerMode.startsWith('gallery');
@@ -55,6 +54,29 @@ struct NativeReader {
       return this.images.length - this.currentIndex;
     }
     return this.currentIndex + 1;
+  }
+
+  // 垂直连续模式：根据滚动偏移量累计各页高度，定位当前显示页。
+  private updateCurrentPageByScroll(yOffset: number) {
+    if (yOffset < 0) return;
+    let accumulated = 0;
+    for (let i = 0; i < this.pageHeights.length; i++) {
+      const h = this.pageHeights[i];
+      if (!h || h <= 0) return; // 高度尚未测量完成，等待 onAreaChange 回调
+      accumulated += h;
+      // 当前页中点落在 [accumulated - h, accumulated) 区间内即视为当前页
+      const centerY = yOffset + this.windowHeightVp / 2;
+      if (centerY < accumulated) {
+        this.currentIndex = i;
+        this.preloadSuperResolve(i);
+        return;
+      }
+    }
+    // 滚到底部时定位到最后一页
+    if (this.pageHeights.length > 0) {
+      this.currentIndex = this.pageHeights.length - 1;
+      this.preloadSuperResolve(this.currentIndex);
+    }
   }
 
   onBackPress(): boolean {
@@ -90,6 +112,29 @@ struct NativeReader {
     this.loadWindowSize();
   }
 
+  // 预计算每页在垂直连续模式下的实际高度（vp），用于滚动时定位当前页。
+  private async computePageHeights() {
+    this.pageHeights = new Array(this.images.length).fill(0);
+    const renderWidth = this.getContinuousRenderWidth();
+    for (let i = 0; i < this.images.length; i++) {
+      try {
+        const source = image.createImageSource(this.normalizePath(this.images[i]));
+        const info = await source.getImageInfo();
+        if (info.size.width > 0 && info.size.height > 0) {
+          this.pageHeights[i] = renderWidth * info.size.height / info.size.width;
+        }
+        source.release();
+      } catch (e) {
+        Log.e(TAG, `computePageHeights fail index=${i}: ${JSON.stringify(e)}`);
+      }
+    }
+  }
+
+  // 垂直连续模式下图片实际渲染宽度（vp）。
+  private getContinuousRenderWidth(): number {
+    return this.getLimitedImageWidth();
+  }
+
   private normalizePath(path: string): string {
     if (path.startsWith('file://')) {
       return path.substring(7);
@@ -105,49 +150,64 @@ struct NativeReader {
       const props = win.getWindowProperties();
       this.windowWidthVp = px2vp(props.windowRect.width);
       this.windowHeightVp = px2vp(props.windowRect.height);
-      // 获取状态栏高度：windowRect.top 在全屏模式下为 0，
-      // 需要用屏幕物理高度减去窗口高度来计算
-      const info = display.getDefaultDisplaySync();
-      const displayHeightVp = px2vp(info.height);
-      if (props.windowRect.top > 0) {
-        this.statusBarHeightVp = px2vp(props.windowRect.top);
-      } else {
-        this.statusBarHeightVp = Math.max(0, displayHeightVp - this.windowHeightVp);
-      }
+      // 通过系统避让区域获取安全区域高度：无论窗口是否沉浸式全屏，
+      // topRect/bottomRect.height 都能正确返回系统 UI 区域高度（px）。
+      this.updateSafeAreaHeights(win);
       win.on('windowSizeChange', (size: window.Size) => {
         this.windowWidthVp = px2vp(size.width);
         this.windowHeightVp = px2vp(size.height);
       });
+      // 安全区域变化（如状态栏显示/隐藏、横竖屏切换）时重新计算高度。
+      win.on('avoidAreaChange', (options: window.AvoidAreaOptions) => {
+        if (options.type === window.AvoidAreaType.TYPE_SYSTEM ||
+            options.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
+          this.updateSafeAreaHeights(win);
+        }
+      });
+      // 窗口尺寸确定后，预计算垂直连续模式每页高度（依赖窗口宽度）。
+      this.computePageHeights();
     } catch (e) {
       try {
         const info = display.getDefaultDisplaySync();
         this.windowWidthVp = px2vp(info.width);
         this.windowHeightVp = px2vp(info.height);
+        // 兜底：用屏幕高度减去窗口高度估算状态栏高度。
+        this.statusBarHeightVp = Math.max(0, px2vp(info.height) - this.windowHeightVp);
+        this.computePageHeights();
       } catch (_) {}
     }
   }
 
-  private getEffectiveWidth(): number {
-    if (this.limitImageWidth &&
-        this.readerMode === 'continuousTopToBottom' &&
-        this.windowHeightVp > 0 && this.windowWidthVp > 0) {
-      // 仅在横屏/近方形屏（宽>=高）时按高度 70% 计算限制宽度
-      // 竖屏时返回 0 表示不限制，由 getContinuousImageWidth 走 '100%' 自适应
-      if (this.windowHeightVp <= this.windowWidthVp) {
-        return this.windowHeightVp * 0.7;
-      }
+  private updateSafeAreaHeights(win: window.Window) {
+    try {
+      const sysArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      this.statusBarHeightVp = px2vp(sysArea.topRect.height);
+    } catch (e) {
+      const info = display.getDefaultDisplaySync();
+      this.statusBarHeightVp = Math.max(0, px2vp(info.height) - this.windowHeightVp);
     }
-    return 0;
+    try {
+      const navArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      this.bottomStatusBarHeightVp = px2vp(navArea.bottomRect.height);
+    } catch (e) {
+      this.bottomStatusBarHeightVp = 0;
+    }
   }
 
-  private getContinuousImageWidth(): string | number {
+  // 限制图片宽度：仅在 continuousTopToBottom 模式 + 宽高比 > 0.7 时生效，
+  // 限制宽度为窗口高度的 70%，与 Flutter 侧逻辑保持一致。
+  // 返回图片渲染宽度（vp），不限制时返回窗口宽度。
+  private getLimitedImageWidth(): number {
     if (this.limitImageWidth &&
-        this.readerMode === 'continuousTopToBottom') {
-      const w = this.getEffectiveWidth();
-      // 只在窗口宽度大于限制宽度时启用限制，否则自适应撑满
-      if (w > 0 && this.windowWidthVp > w) return w;
+        this.readerMode === 'continuousTopToBottom' &&
+        this.windowWidthVp > 0 && this.windowHeightVp > 0 &&
+        this.windowWidthVp / this.windowHeightVp > 0.7) {
+      const limitedWidth = this.windowHeightVp * 0.7;
+      if (this.windowWidthVp > limitedWidth) {
+        return limitedWidth;
+      }
     }
-    return '100%';
+    return this.windowWidthVp;
   }
 
   private async trySuperResolve(pageIndex: number) {
@@ -167,16 +227,11 @@ struct NativeReader {
       }
 
       this.superResolvedMaps.set(pageIndex, pixelMap);
-      const newOpt = new ImageKnifeOption();
-      newOpt.loadSrc = pixelMap;
-      newOpt.objectFit = ImageFit.Contain;
-
-      const newOptions: ImageKnifeOption[] = [];
-      for (let i = 0; i < this.pageOptions.length; i++) {
-        newOptions.push(this.pageOptions[i]);
-      }
-      newOptions[pageIndex] = newOpt;
-      this.pageOptions = newOptions;
+      // 直接修改现有 ImageKnifeOption 的 loadSrc 属性，而非创建新对象替换数组。
+      // ImageKnifeOption 是 @Observed 类，@ObjectLink 会感知属性变化并触发
+      // @Watch('watchImageKnifeOption')，调用 nativeNode.updateNativeRoot() 更新显示。
+      // 这比创建新数组+新对象更可靠：不依赖 ForEach 对 key 不变子组件的更新行为。
+      this.pageOptions[pageIndex].loadSrc = pixelMap;
 
       Log.i(TAG, `superResolve ok page=${pageIndex}`);
     } catch (e) {
@@ -225,65 +280,39 @@ struct NativeReader {
   @Builder
   ContinuousMode() {
     if (this.isVertical()) {
-      Stack() {
-        Scroll(this.scroller) {
-          Column() {
-            ForEach(this.pageOptions, (opt: ImageKnifeOption, index: number) => {
-              Stack() {
-                ImageKnifeView({ imageKnifeOption: opt, adaptable: true })
-                  .width('100%')
-                  .backgroundColor('#000000')
-              }
-              .width(this.getContinuousImageWidth())
-              .onClick(() => {
-                this.showUI = !this.showUI;
-              })
-            }, (opt: ImageKnifeOption, index: number) => index.toString())
-          }
-          .width('100%')
-          .alignItems(HorizontalAlign.Center)
+      // 垂直连续模式：使用 Scroll 原生缩放 API（maxZoomScale/enableBouncesZoom），
+      // 替代旧的手动 PinchGesture + translate + scale 实现，缩放更流畅、代码更简洁。
+      Scroll(this.scroller) {
+        Column() {
+          ForEach(this.pageOptions, (opt: ImageKnifeOption, index: number) => {
+            Stack() {
+              ImageKnifeView({ imageKnifeOption: opt, adaptable: true })
+                .width('100%')
+                .backgroundColor('#000000')
+            }
+            .width(this.getLimitedImageWidth())
+            .onClick(() => {
+              this.showUI = !this.showUI;
+            })
+          }, (opt: ImageKnifeOption, index: number) => index.toString())
         }
         .width('100%')
-        .height('100%')
-        .scrollBar(BarState.Off)
-        .scrollable(this.zoomScale <= 1.0 ? ScrollDirection.Vertical : ScrollDirection.None)
+        .alignItems(HorizontalAlign.Center)
       }
       .width('100%')
       .height('100%')
-      .scale({ x: this.zoomScale, y: this.zoomScale })
-      .translate({ x: this.panOffsetX, y: this.panOffsetY })
-      .gesture(
-        PinchGesture({ fingers: 2 })
-          .onActionStart(() => {
-            this.startZoomScale = this.zoomScale;
-          })
-          .onActionUpdate((e: GestureEvent) => {
-            let newScale = this.startZoomScale * e.scale;
-            if (newScale < 1.0) newScale = 1.0;
-            if (newScale > 4.0) newScale = 4.0;
-            this.zoomScale = newScale;
-          })
-          .onActionEnd(() => {
-            if (this.zoomScale <= 1.05) {
-              this.zoomScale = 1.0;
-              this.panOffsetX = 0;
-              this.panOffsetY = 0;
-            }
-          })
-      )
-      .parallelGesture(
-        PanGesture({ fingers: 1, distance: 10 })
-          .onActionStart(() => {
-            this.startPanOffsetX = this.panOffsetX;
-            this.startPanOffsetY = this.panOffsetY;
-          })
-          .onActionUpdate((e: GestureEvent) => {
-            if (this.zoomScale > 1.0) {
-              this.panOffsetX = this.startPanOffsetX + e.offsetX / this.zoomScale;
-              this.panOffsetY = this.startPanOffsetY + e.offsetY / this.zoomScale;
-            }
-          })
-      )
+      .scrollBar(BarState.Off)
+      .scrollable(ScrollDirection.FREE)
+      .maxZoomScale(3.0)
+      .minZoomScale(1.0)
+      .enableBouncesZoom(true)
+      .edgeEffect(EdgeEffect.None)
+      .onDidZoom((scale: number) => {
+        this.zoomScale = scale;
+      })
+      .onScroll((xOffset: number, yOffset: number) => {
+        this.updateCurrentPageByScroll(yOffset);
+      })
     } else {
       List({ scroller: this.scroller }) {
         ForEach(this.pageOptions, (opt: ImageKnifeOption, index: number) => {
@@ -309,74 +338,51 @@ struct NativeReader {
     }
   }
 
+  // ── 悬浮顶部工具栏：毛玻璃半透明背景 + 状态栏避让 ──
   @Builder
   TopBar() {
-    Column() {
-      Row() {
-        Text('←')
-          .fontSize(28)
-          .fontColor('#FFFFFF')
-          .width(44)
-          .height(44)
-          .textAlign(TextAlign.Center)
-          .margin({ left: 4 })
-          .onClick(() => {
-            router.back();
-          })
+    Row() {
+      SymbolGlyph($r('sys.symbol.chevron_left'))
+        .fontSize(24)
+        .fontColor(['#FFFFFF'])
+        .onClick(() => {
+          router.back();
+        })
 
-        Text(this.title)
-          .fontSize(16)
-          .fontColor('#FFFFFF')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-          .margin({ left: 8, right: 52 })
-
-        Blank()
-          .width(44)
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .linearGradient({
-        direction: GradientDirection.Bottom,
-        colors: [['#80000000', 0], ['#00000000', 1]]
-      })
-
-      Blank()
+      Text(this.title)
+        .fontSize(16)
+        .fontColor('#FFFFFF')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+        .margin({ left: 8 })
     }
     .width('100%')
-    .height('100%')
-    .padding({ top: this.statusBarHeightVp })
-    .hitTestBehavior(HitTestMode.Transparent)
+    .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 8, bottom: 8 })
+    .backgroundColor('rgba(0,0,0,0.5)')
+    .backdropBlur(20)
   }
 
+  // ── 悬浮底部工具栏：毛玻璃半透明背景 + 底部导航栏避让 ──
   @Builder
   BottomBar() {
-    Column() {
-      Blank()
-
-      Row() {
-        Text(`${this.displayPage()} / ${this.images.length}`)
-          .fontSize(14)
-          .fontColor('#FFFFFF')
-          .textAlign(TextAlign.Center)
-      }
-      .width('100%')
-      .height(48)
-      .justifyContent(FlexAlign.Center)
-      .linearGradient({
-        direction: GradientDirection.Top,
-        colors: [['#80000000', 0], ['#00000000', 1]]
-      })
+    Row() {
+      Text(`${this.displayPage()} / ${this.images.length}`)
+        .fontSize(14)
+        .fontColor('#FFFFFF')
+        .textAlign(TextAlign.Center)
     }
     .width('100%')
-    .height('100%')
-    .hitTestBehavior(HitTestMode.Transparent)
+    .padding({ left: 16, right: 16, top: 8, bottom: this.bottomStatusBarHeightVp + 8 })
+    .backgroundColor('rgba(0,0,0,0.5)')
+    .backdropBlur(20)
+    .justifyContent(FlexAlign.Center)
+    .position({ x: 0, y: '100%' })
+    .translate({ y: '-100%' })
   }
 
   build() {
-    Stack() {
+    Stack({ alignContent: Alignment.TopStart }) {
       if (this.isGallery()) {
         this.GalleryMode()
       } else {
@@ -400,6 +406,9 @@ struct NativeReader {
     if (this.winInstance != null) {
       try {
         this.winInstance.off('windowSizeChange');
+      } catch (_) {}
+      try {
+        this.winInstance.off('avoidAreaChange');
       } catch (_) {}
     }
     this.superResolvedMaps.forEach((pixelMap: image.PixelMap) => {
