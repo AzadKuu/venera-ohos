@@ -260,7 +260,7 @@ String sanitizeFileNameWithSuffix(
 /// Copy the **contents** of the source directory to the destination directory.
 Future<void> copyDirectory(Directory source, Directory destination) async {
   if (!destination.existsSync()) {
-    destination.createSync();
+    destination.createSync(recursive: true);
   }
   List<FileSystemEntity> contents = source.listSync();
   for (FileSystemEntity content in contents) {
@@ -273,7 +273,7 @@ Future<void> copyDirectory(Directory source, Directory destination) async {
       resultFile.writeAsBytesSync(data);
     } else if (content is Directory) {
       Directory newDirectory = Directory(newPath);
-      newDirectory.createSync();
+      newDirectory.createSync(recursive: true);
       copyDirectory(content.absolute, newDirectory.absolute);
     }
   }
@@ -443,6 +443,45 @@ Future<String?> selectDirectoryIOS() async {
   return IOSDirectoryPicker.selectDirectory();
 }
 
+const _mediaChannel = MethodChannel('venera/media');
+
+const _imageExtensions = {
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.heic',
+  '.heif',
+};
+
+bool _isImageFileName(String name) {
+  final dot = name.lastIndexOf('.');
+  if (dot <= 0) return false;
+  return _imageExtensions.contains(name.substring(dot).toLowerCase());
+}
+
+/// Saves an image into the system gallery (HarmonyOS only).
+///
+/// Returns `true` when the image was written to the media library, `false`
+/// when the user declined, and `null` when the platform side cannot handle
+/// this file (unsupported format) so the caller may fall back to a file save.
+Future<bool?> saveImageToGallery({
+  required String path,
+  required String filename,
+}) async {
+  if (!App.isOhos) return null;
+  try {
+    return await _mediaChannel.invokeMethod<bool>('saveImage', {
+      'path': path,
+      'name': filename,
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Returns `true` if the file was saved, `false` if the user cancelled.
 Future<bool> saveFile({
   Uint8List? data,
@@ -461,6 +500,14 @@ Future<bool> saveFile({
       }
       await File(cache).writeAsBytes(data);
       file = File(cache);
+    }
+    // 鸿蒙上图片优先存入系统相册，而不是让用户挑一个文件位置。
+    if (_isImageFileName(filename)) {
+      final galleryResult = await saveImageToGallery(
+        path: file!.path,
+        filename: filename,
+      );
+      if (galleryResult != null) return galleryResult;
     }
     if (App.isMobile) {
       // FIX: iOS export dialog cannot show filename and save.

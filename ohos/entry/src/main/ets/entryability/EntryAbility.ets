@@ -1,5 +1,5 @@
 
-import { FlutterAbility, FlutterEngine, FlutterManager, MethodChannel, MethodCall, MethodResult, BasicMessageChannel, BinaryCodec, Reply, Log } from '@ohos/flutter_ohos';
+import { FlutterAbility, FlutterEngine, FlutterManager, MethodChannel, MethodCall, MethodResult, BasicMessageChannel, BinaryCodec, Reply, Log, EventChannel, StreamHandler, EventSink, Any } from '@ohos/flutter_ohos';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import i18n from '@ohos.i18n';
 import picker from '@ohos.file.picker';
@@ -16,7 +16,12 @@ import { AiSuperResolutionHelper } from '../utils/AiSuperResolutionHelper';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import Want from '@ohos.app.ability.Want';
 import motion from '@ohos.multimodalAwareness.motion';
+import inputConsumer from '@ohos.multimodalInput.inputConsumer';
+import { KeyCode } from '@ohos.multimodalInput.keyCode';
+import { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
 import router from '@ohos.router';
+import photoAccessHelper from '@ohos.file.photoAccessHelper';
+import fileUri from '@ohos.file.fileuri';
 
 const TAG = "EntryAbility";
 
@@ -29,6 +34,7 @@ export default class EntryAbility extends FlutterAbility {
     this.registerPathProvider(flutterEngine)
     this.registerSystemInfo(flutterEngine)
     this.registerFileDialog(flutterEngine)
+    this.registerMedia(flutterEngine)
     this.registerFileSelector(flutterEngine)
     this.registerWebview(flutterEngine)
     this.registerUrlLauncher(flutterEngine)
@@ -36,6 +42,7 @@ export default class EntryAbility extends FlutterAbility {
     this.registerAiSuperResolutionBin(flutterEngine)
     this.registerContinuation(flutterEngine)
     this.registerSmartGrip(flutterEngine)
+    this.registerVolume(flutterEngine)
     this.registerNativeReader(flutterEngine)
   }
 
@@ -229,6 +236,98 @@ export default class EntryAbility extends FlutterAbility {
       }
     });
     Log.i(TAG, "flutter_file_dialog channel registered");
+  }
+
+  /**
+   * 实现 venera/media 通道：把图片写入系统相册（图库），而不是让用户去
+   * 文件选择器里挑目录。用 photoAccessHelper.showAssetsCreationDialog
+   * （API 12+，无需任何权限）弹系统确认框，用户同意后拿到可写 URI，
+   * 再把沙箱里的临时图片复制进去。
+   *
+   * 用户取消 -> success(false)；格式/权限等异常 -> error()，
+   * Dart 侧收到异常会回退到原来的「另存为文件」逻辑。
+   */
+  private registerMedia(flutterEngine: FlutterEngine): void {
+    const context = this.context;
+    const messenger = flutterEngine.dartExecutor.getBinaryMessenger();
+    const channel = new MethodChannel(messenger, 'venera/media');
+    channel.setMethodCallHandler({
+      onMethodCall(call: MethodCall, result: MethodResult) {
+        switch (call.method) {
+          case 'saveImage': {
+            const sourcePath: string = call.argument('path');
+            const fileName: string = call.argument('name');
+            EntryAbility.saveImageToGallery(context, sourcePath, fileName)
+              .then((saved: boolean) => {
+                result.success(saved);
+              })
+              .catch((e: Error) => {
+                Log.e(TAG, "saveImage to gallery failed: " + JSON.stringify(e));
+                result.error('SAVE_IMAGE_FAILED', e.message ?? String(e), null);
+              });
+            break;
+          }
+          default:
+            result.notImplemented();
+            break;
+        }
+      }
+    });
+    Log.i(TAG, "venera/media channel registered");
+  }
+
+  private static async saveImageToGallery(
+    context: common.UIAbilityContext,
+    sourcePath: string,
+    fileName: string,
+  ): Promise<boolean> {
+    if (sourcePath == null || sourcePath.length == 0) {
+      throw new Error("source path is empty");
+    }
+    let ext = 'png';
+    let title = fileName ?? 'image';
+    const dot = title.lastIndexOf('.');
+    if (dot > 0) {
+      ext = title.substring(dot + 1).toLowerCase();
+      title = title.substring(0, dot);
+    }
+    // 相册标题不能包含文件系统非法字符，否则创建失败。
+    title = title.replace(/[\\/:*?"'<>|{}\[\]]/g, ' ').trim();
+    if (title.length == 0) {
+      title = 'image';
+    }
+    if (title.length > 200) {
+      title = title.substring(0, 200);
+    }
+    const helper = photoAccessHelper.getPhotoAccessHelper(context);
+    const config: photoAccessHelper.PhotoCreationConfig = {
+      title: title,
+      fileNameExtension: ext,
+      photoType: photoAccessHelper.PhotoType.IMAGE,
+      subtype: photoAccessHelper.PhotoSubtype.DEFAULT,
+    };
+    const uris = await helper.showAssetsCreationDialog(
+      [fileUri.getUriFromPath(sourcePath)],
+      [config],
+    );
+    if (uris == null || uris.length == 0) {
+      Log.i(TAG, "saveImage cancelled by user");
+      return false;
+    }
+    const dstUri = uris[0];
+    const dstFile = fs.openSync(dstUri, fs.OpenMode.READ_WRITE);
+    try {
+      const srcFile = fs.openSync(sourcePath, fs.OpenMode.READ_ONLY);
+      try {
+        fs.copyFileSync(srcFile.fd, dstFile.fd);
+      } finally {
+        fs.closeSync(srcFile);
+      }
+    } finally {
+      fs.closeSync(dstFile);
+    }
+    Log.i(TAG, "saveImage saved to gallery: " + dstUri);
+    return true;
   }
 
   /**
@@ -769,6 +868,126 @@ export default class EntryAbility extends FlutterAbility {
   }
 
   /**
+   * 音量键事件流的 sink。Dart 侧 VolumeListener 进入阅读器时 onListen、
+   * 离开（或关闭该设置）时 onCancel，这里同步订阅/退订系统音量键。
+   */
+  private volumeSink: EventSink | null = null;
+
+  /**
+   * 已注册的 keyPressed 回调。inputConsumer.off 要求传入同一个函数引用，
+   * 因此保存下来，不能每次重新构造。
+   */
+  private volumeUpCallback: ((event: InputKeyEvent) => void) | null = null;
+  private volumeDownCallback: ((event: InputKeyEvent) => void) | null = null;
+
+  /**
+   * 注册 venera/volume channel，实现鸿蒙"音量键翻页"。
+   *
+   * Android 侧在 MainActivity.onKeyDown 里拦截 KEYCODE_VOLUME_UP/DOWN，
+   * 再通过 EventChannel('venera/volume') 给 Dart 推 1(上)/2(下)。鸿蒙这边
+   * ArkUI 的 onKeyEvent 拿不到系统音量键（音量键由系统音频服务优先消费），
+   * 所以改用 @ohos.multimodalInput.inputConsumer 的 keyPressed 订阅
+   * （since 16，第三方应用可用、无需权限）。订阅成功后系统默认的音量调节
+   * 会被应用接管 —— 这正是"音量键翻页"的预期；Dart 侧停止监听时退订，
+   * 音量键立刻恢复调节音量。
+   *
+   * Dart 对应实现：lib/utils/volume.dart（1 = onUp 上一页，2 = onDown 下一页）。
+   */
+  private registerVolume(flutterEngine: FlutterEngine): void {
+    const ability = this;
+    const messenger = flutterEngine.dartExecutor.getBinaryMessenger();
+    const channel = new EventChannel(messenger, 'venera/volume');
+    channel.setStreamHandler({
+      onListen(args: Any, events: EventSink): void {
+        ability.volumeSink = events;
+        ability.startVolumeListen();
+      },
+      onCancel(args: Any): void {
+        ability.volumeSink = null;
+        ability.stopVolumeListen();
+      }
+    });
+    Log.i(TAG, "venera/volume channel registered");
+  }
+
+  /**
+   * 订阅音量键。只在拿到 Dart 侧 sink 之后调用，避免后台常驻抢音量键。
+   */
+  private startVolumeListen(): void {
+    if (this.volumeUpCallback != null) {
+      return;
+    }
+    const ability = this;
+    const upCallback = (event: InputKeyEvent): void => {
+      ability.emitVolume(1);
+    };
+    const downCallback = (event: InputKeyEvent): void => {
+      ability.emitVolume(2);
+    };
+    try {
+      // action: 1 = 只订阅按下事件（API 23 及以前仅支持 1）；
+      // isRepeat: false 避免长按时连续翻页失控。
+      const upOptions: inputConsumer.KeyPressedConfig = {
+        key: KeyCode.KEYCODE_VOLUME_UP,
+        action: 1,
+        isRepeat: false
+      };
+      const downOptions: inputConsumer.KeyPressedConfig = {
+        key: KeyCode.KEYCODE_VOLUME_DOWN,
+        action: 1,
+        isRepeat: false
+      };
+      inputConsumer.on('keyPressed', upOptions, upCallback);
+      inputConsumer.on('keyPressed', downOptions, downCallback);
+      this.volumeUpCallback = upCallback;
+      this.volumeDownCallback = downCallback;
+      Log.i(TAG, "volume key listener started");
+    } catch (e) {
+      Log.e(TAG, "volume key listen failed: " + this.describeError(e));
+    }
+  }
+
+  /**
+   * 退订音量键，把按键交还给系统（音量调节恢复）。
+   */
+  private stopVolumeListen(): void {
+    const up = this.volumeUpCallback;
+    const down = this.volumeDownCallback;
+    this.volumeUpCallback = null;
+    this.volumeDownCallback = null;
+    try {
+      if (up != null) {
+        inputConsumer.off('keyPressed', up);
+      }
+    } catch (e) {
+      Log.e(TAG, "volume up unsubscribe failed: " + this.describeError(e));
+    }
+    try {
+      if (down != null) {
+        inputConsumer.off('keyPressed', down);
+      }
+    } catch (e) {
+      Log.e(TAG, "volume down unsubscribe failed: " + this.describeError(e));
+    }
+    Log.i(TAG, "volume key listener stopped");
+  }
+
+  /**
+   * 向 Dart 侧发送音量键事件（1 = 音量+，2 = 音量-）。
+   */
+  private emitVolume(code: number): void {
+    const sink = this.volumeSink;
+    if (sink == null) {
+      return;
+    }
+    try {
+      sink.success(code);
+    } catch (e) {
+      Log.e(TAG, "volume event emit failed: " + this.describeError(e));
+    }
+  }
+
+  /**
    * 注册 venera/smart_grip channel，实现鸿蒙"智感握姿"（握持姿势感知）。
    *
    * 通过 @ohos.multimodalAwareness.motion 监听 holdingHandChanged
@@ -937,6 +1156,25 @@ export default class EntryAbility extends FlutterAbility {
     // Flutter 引擎已运行（channel 已注册），主动推送待恢复状态给 Dart 侧。
     if (this.pendingContinueState != null && this.continuationChannel != null) {
       this.pushPendingContinueState();
+    }
+  }
+
+  /**
+   * 覆写 onWindowStageCreate：在 Flutter 视图初始化后，获取系统安全区域高度
+   *（状态栏 + 底部导航指示器）并存入 AppStorage，供 NativeReader 等原生页面
+   * 通过 @StorageProp 读取，实现顶栏/底栏避让系统 UI。
+   */
+  onWindowStageCreate(windowStage: window.WindowStage): void {
+    super.onWindowStageCreate(windowStage);
+    try {
+      const win = windowStage.getMainWindowSync();
+      const sysArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      AppStorage.setOrCreate('topSafeHeight', px2vp(sysArea.topRect.height));
+      const navArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      AppStorage.setOrCreate('bottomSafeHeight', px2vp(navArea.bottomRect.height));
+      Log.i(TAG, `AppStorage safe area: top=${px2vp(sysArea.topRect.height)}, bottom=${px2vp(navArea.bottomRect.height)}`);
+    } catch (e) {
+      Log.e(TAG, "Failed to get safe area: " + JSON.stringify(e));
     }
   }
 

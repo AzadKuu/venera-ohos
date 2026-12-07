@@ -660,10 +660,13 @@ abstract mixin class _VolumeListener {
   }
 
   void handleVolumeEvent() {
-    if (!App.isAndroid) {
-      // Currently only support Android
+    if (!App.isAndroid && !App.isOhos) {
+      // Currently only support Android and HarmonyOS
       return;
     }
+    Log.info(
+        "Volume",
+        "volume key listener started, isOhos=${App.isOhos}");
     if (volumeListener != null) {
       volumeListener?.cancel();
     }
