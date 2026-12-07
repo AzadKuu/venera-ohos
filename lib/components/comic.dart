@@ -937,26 +937,43 @@ class _SliverGridComics extends StatelessWidget {
   }
 }
 
-/// return the first blocked keyword, or null if not blocked
+/// return the first blocked keyword, or null if not blocked.
+///
+/// Matching is case-insensitive: keywords are configured by hand while
+/// comic sources may report titles/tags in a different case.
 String? isBlocked(Comic item) {
-  for (var word in appdata.settings['blockedWords']) {
-    if (item.title.contains(word)) {
-      return word;
+  final blockedWords = appdata.settings['blockedWords'] as List;
+  if (blockedWords.isEmpty) {
+    return null;
+  }
+  final title = item.title.toLowerCase();
+  final subtitle = (item.subtitle ?? '').toLowerCase();
+  final description = item.description.toLowerCase();
+  final tags = <String>[
+    for (var tag in item.tags ?? <String>[])
+      tag.toLowerCase(),
+  ];
+  for (var word in blockedWords) {
+    final keyword = word.toString().trim().toLowerCase();
+    if (keyword.isEmpty) {
+      continue;
     }
-    if (item.subtitle?.contains(word) ?? false) {
-      return word;
+    if (title.contains(keyword)) {
+      return word.toString();
     }
-    if (item.description.contains(word)) {
-      return word;
+    if (subtitle.contains(keyword)) {
+      return word.toString();
     }
-    for (var tag in item.tags ?? <String>[]) {
-      if (tag == word) {
-        return word;
+    if (description.contains(keyword)) {
+      return word.toString();
+    }
+    for (var tag in tags) {
+      if (tag == keyword) {
+        return word.toString();
       }
       if (tag.contains(':')) {
-        tag = tag.split(':')[1];
-        if (tag == word) {
-          return word;
+        if (tag.split(':')[1].trim() == keyword) {
+          return word.toString();
         }
       }
     }

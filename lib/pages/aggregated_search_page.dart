@@ -110,7 +110,7 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
       var res = await data.loadPage!(widget.keyword, 1, options);
       if (!res.error) {
         setState(() {
-          comics = res.data;
+          comics = res.data.where((c) => isBlocked(c) == null).toList();
           isLoading = false;
         });
       } else {
@@ -123,7 +123,7 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
       var res = await data.loadNext!(widget.keyword, null, options);
       if (!res.error) {
         setState(() {
-          comics = res.data;
+          comics = res.data.where((c) => isBlocked(c) == null).toList();
           isLoading = false;
         });
       } else {
