@@ -49,6 +49,12 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         readerMode == 'galleryRightToLeft';
   }
 
+  /// 原生 ArkTS 阅读器（仅用于本地漫画）没有按键处理，不支持音量键翻页。
+  /// 命中原生阅读器时隐藏该开关，避免用户误以为能用。
+  bool get _isNativeReaderForLocal =>
+      NativeReader.isAvailable &&
+      widget.comicSource == ComicType.local.sourceKey;
+
   void _onShowChapterCommentsChanged() {
     // When showChapterComments is turned off, also turn off showChapterCommentsAtEnd
     bool? showChapterComments;
@@ -402,7 +408,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
             useDeviceSettings: useDeviceSpecificSettings,
           ).toSliver(),
-        if (App.isAndroid || App.isOhos)
+        if ((App.isAndroid || App.isOhos) && !_isNativeReaderForLocal)
           _SwitchSetting(
             title: 'Turn page by volume keys'.tl,
             settingKey: 'enableTurnPageByVolumeKey',
