@@ -26,6 +26,8 @@ struct NativeReader {
   @StorageLink('topSafeHeight') statusBarHeightVp: number = 0;
   @StorageLink('bottomSafeHeight') bottomStatusBarHeightVp: number = 0;
   @State zoomScale: number = 1.0;
+  // 画廊模式双击缩放的目标页索引（-1 表示未缩放），只对当前页生效，翻页时复位。
+  @State galleryZoomedPage: number = -1;
 
   private images: string[] = [];
   private title: string = '';
@@ -386,6 +388,51 @@ struct NativeReader {
     }
   }
 
+  // 画廊模式单击分区：左 30% 上一页、右 30% 下一页、中间 40% 切换工具栏。
+  // RTL（galleryRightToLeft）下左右语义取反；galleryTopToBottom 保持原行为（仅切换工具栏）。
+  private handleGalleryTap(x: number): void {
+    const width = this.windowWidthVp;
+    if (width <= 0) {
+      this.showUI = !this.showUI;
+      return;
+    }
+    const isLeft = x < width * 0.3;
+    const isRight = x > width * 0.7;
+    if (this.readerMode === 'galleryLeftToRight') {
+      if (isLeft) {
+        this.prevPage();
+      } else if (isRight) {
+        this.nextPage();
+      } else {
+        this.showUI = !this.showUI;
+      }
+    } else if (this.readerMode === 'galleryRightToLeft') {
+      if (isLeft) {
+        this.nextPage();
+      } else if (isRight) {
+        this.prevPage();
+      } else {
+        this.showUI = !this.showUI;
+      }
+    } else {
+      this.showUI = !this.showUI;
+    }
+  }
+
+  // 双击在「适配屏幕」与「放大 2 倍」之间切换；再双击一次复位。
+  private toggleGalleryZoom(pageIndex: number): void {
+    if (this.galleryZoomedPage === pageIndex) {
+      this.galleryZoomedPage = -1;
+    } else {
+      this.galleryZoomedPage = pageIndex;
+    }
+  }
+
+  // 只放大被双击的那一页，避免 cachedCount 预渲染的相邻页也被一起放大。
+  private galleryScale(index: number): number {
+    return index === this.galleryZoomedPage ? 2 : 1;
+  }
+
   @Builder
   GalleryMode() {
     Swiper(this.swiperController) {
@@ -394,13 +441,27 @@ struct NativeReader {
           ImageKnifeComponent({ imageKnifeOption: opt })
             .width('100%')
             .height('100%')
+            .scale({ x: this.galleryScale(index), y: this.galleryScale(index) })
         }
         .width('100%')
         .height('100%')
         .backgroundColor('#000000')
-        .onClick(() => {
-          this.showUI = !this.showUI;
-        })
+        .gesture(
+          GestureGroup(GestureMode.Exclusive,
+            TapGesture({ count: 2, distanceThreshold: 10 })
+              .onAction(() => {
+                this.toggleGalleryZoom(index);
+              }),
+            TapGesture({ count: 1, distanceThreshold: 10 })
+              .onAction((event: GestureEvent) => {
+                if (event.fingerList.length > 0) {
+                  this.handleGalleryTap(event.fingerList[0].localX);
+                } else {
+                  this.showUI = !this.showUI;
+                }
+              })
+          )
+        )
       }, (opt: ImageKnifeOption, index: number) => index.toString())
     }
     .index(this.currentIndex)
@@ -411,6 +472,7 @@ struct NativeReader {
     .vertical(this.isVertical())
     .onChange((index: number) => {
       this.currentIndex = index;
+      this.galleryZoomedPage = -1;
       this.preloadSuperResolve(index);
       this.reportProgress();
     })
