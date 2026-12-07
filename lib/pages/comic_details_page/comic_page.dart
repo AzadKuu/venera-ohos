@@ -256,14 +256,23 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   /// 打开原生阅读器阅读本地漫画。
   void _openNativeReaderForLocal(
-    String cid,
-    String title,
+    LocalComic localComic,
     int ep,
     int page,
   ) async {
     try {
-      final images = await LocalManager().getImages(cid, ComicType.local, ep);
+      final images = await LocalManager().getImages(
+        localComic.id,
+        ComicType.local,
+        ep,
+      );
       if (images.isEmpty) return;
+      final readerHistory = HistoryManager().findLatest(
+            null,
+            localComic.id,
+            ComicType.local,
+          ) ??
+          History.fromModel(model: localComic, ep: 0, page: 0);
       final initialPage = page > 0 ? page - 1 : 0;
       final enableAiSuperResolution =
           appdata.settings['enableAiSuperResolution'] == true;
@@ -272,10 +281,16 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       await NativeReader.open(
         images: images,
         initialPage: initialPage,
-        title: title,
+        chapter: ep,
+        title: localComic.title,
         enableAiSuperResolution: enableAiSuperResolution,
         readerMode: readerMode,
         limitImageWidth: limitImageWidth,
+        onProgress: (page) {
+          readerHistory.ep = ep;
+          readerHistory.page = page;
+          unawaited(HistoryManager().addHistoryAsync(readerHistory));
+        },
       );
     } catch (e) {
       Log.error("ComicPage", "native reader for local failed: $e");
@@ -296,8 +311,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
           // 原生阅读器：鸿蒙平台 + 开关开启时，用 ArkTS 原生阅读器
           if (NativeReader.isAvailable) {
             _openNativeReaderForLocal(
-              widget.id,
-              localComic.title,
+              localComic,
               history?.ep ?? 1,
               history?.page ?? 1,
             );

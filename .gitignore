@@ -64,3 +64,6 @@ harmony_skills/
 **/.gradle/
 _diag/
 dist/
+
+# hvigor build cache
+ohos/.cache/

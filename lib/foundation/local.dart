@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
 
@@ -112,7 +113,7 @@ class LocalComic with HistoryMixin implements Comic {
   @override
   int? get maxPage => null;
 
-  void read() {
+  Future<void> read() async {
     var history = HistoryManager().find(id, comicType);
     int? firstDownloadedChapter;
     int? firstDownloadedChapterGroup;
@@ -143,15 +144,17 @@ class LocalComic with HistoryMixin implements Comic {
     }
     // 原生阅读器：鸿蒙平台 + 开关开启时，用 ArkTS 原生阅读器
     if (NativeReader.isAvailable) {
-      _openNativeReaderForLocalComic(
+      final opened = await _openNativeReaderForLocalComic(
         id,
         title,
         history?.ep ?? firstDownloadedChapter ?? 1,
         history?.page ?? 1,
       );
-      return;
+      if (opened) return;
     }
-    App.rootContext.to(
+    final context = App.rootContext;
+    if (!context.mounted) return;
+    context.to(
       () => Reader(
         type: comicType,
         cid: id,
@@ -168,7 +171,9 @@ class LocalComic with HistoryMixin implements Comic {
   }
 
   /// 打开原生阅读器阅读本地漫画。
-  void _openNativeReaderForLocalComic(
+  ///
+  /// 返回 true 表示成功打开原生阅读器，false 时由调用方回退到 Flutter 阅读器。
+  Future<bool> _openNativeReaderForLocalComic(
     String cid,
     String title,
     int ep,
@@ -176,22 +181,31 @@ class LocalComic with HistoryMixin implements Comic {
   ) async {
     try {
       final images = await LocalManager().getImages(cid, comicType, ep);
-      if (images.isEmpty) return;
+      if (images.isEmpty) return false;
+      final readerHistory = HistoryManager().findLatest(null, cid, comicType) ??
+          History.fromModel(model: this, ep: 0, page: 0);
       final initialPage = page > 0 ? page - 1 : 0;
       final enableAiSuperResolution =
           appdata.settings['enableAiSuperResolution'] == true;
       final readerMode = appdata.settings['readerMode'] as String? ?? 'galleryLeftToRight';
       final limitImageWidth = appdata.settings['limitImageWidth'] == true;
-      await NativeReader.open(
+      return await NativeReader.open(
         images: images,
         initialPage: initialPage,
+        chapter: ep,
         title: title,
         enableAiSuperResolution: enableAiSuperResolution,
         readerMode: readerMode,
         limitImageWidth: limitImageWidth,
+        onProgress: (page) {
+          readerHistory.ep = ep;
+          readerHistory.page = page;
+          unawaited(HistoryManager().addHistoryAsync(readerHistory));
+        },
       );
     } catch (e) {
       Log.error("LocalComic", "native reader failed: $e");
+      return false;
     }
   }
 

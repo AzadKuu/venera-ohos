@@ -94,6 +94,13 @@ export default class EntryAbility extends FlutterAbility {
   private continuationChannel: MethodChannel | null = null;
 
   /**
+   * venera/native_reader channel 实例。NativeReader 页面需要反向调用
+   * onProgress 把翻页进度回传给 Dart，但 ArkTS 页面拿不到 FlutterEngine，
+   * 因此注册后把 channel 保存在这里，页面通过静态方法 reportReaderProgress 使用。
+   */
+  private static nativeReaderChannel: MethodChannel | null = null;
+
+  /**
    * 实现 path_provider 插件的 method channel（plugins.flutter.io/path_provider）。
    *
    * 标准 path_provider 插件没有鸿蒙原生实现，若不注册此 handler，Dart 侧
@@ -1048,11 +1055,13 @@ export default class EntryAbility extends FlutterAbility {
   private registerNativeReader(flutterEngine: FlutterEngine): void {
     const messenger = flutterEngine.dartExecutor.getBinaryMessenger();
     const channel = new MethodChannel(messenger, 'venera/native_reader');
+    EntryAbility.nativeReaderChannel = channel;
 
     // 原生阅读器路由参数接口
     interface NativeReaderParams {
       images: string[];
       initialPage: number;
+      chapter: number;
       title: string;
       enableAiSuperResolution: boolean;
       readerMode: string;
@@ -1065,11 +1074,12 @@ export default class EntryAbility extends FlutterAbility {
           case 'open': {
             const images = call.argument('images') as string[];
             const initialPage = call.argument('initialPage') as number;
+            const chapter = call.argument('chapter') as number;
             const title = call.argument('title') as string;
             const enableAiSuperResolution = call.argument('enableAiSuperResolution') as boolean;
             const readerMode = call.argument('readerMode') as string;
             const limitImageWidth = call.argument('limitImageWidth') as boolean;
-            Log.i(TAG, `native_reader open: ${images?.length} images, page=${initialPage}, aiSr=${enableAiSuperResolution}, mode=${readerMode}`);
+            Log.i(TAG, `native_reader open: ${images?.length} images, page=${initialPage}, chapter=${chapter}, aiSr=${enableAiSuperResolution}, mode=${readerMode}`);
             if (images == null || images.length == 0) {
               result.success(false);
               break;
@@ -1078,6 +1088,7 @@ export default class EntryAbility extends FlutterAbility {
               const params: NativeReaderParams = {
                 images: images,
                 initialPage: initialPage ?? 0,
+                chapter: chapter ?? 1,
                 title: title ?? '',
                 enableAiSuperResolution: enableAiSuperResolution ?? false,
                 readerMode: readerMode ?? 'galleryLeftToRight',
@@ -1101,6 +1112,33 @@ export default class EntryAbility extends FlutterAbility {
       }
     });
     Log.i(TAG, "venera/native_reader channel registered");
+  }
+
+  /**
+   * 供 NativeReader 页面调用：把当前阅读页码回传给 Dart 侧（onProgress）。
+   *
+   * 通过保存在 nativeReaderChannel 上的 channel 实例反向 invokeMethod。
+   * 页面退出 / 翻到最后一页时会立即上报，翻页过程中由页面做 400ms 防抖。
+   *
+   * @param page 当前页码（1-based，图片在原始 images 数组中的真实序号 + 1）
+   * @param total 本章总页数
+   */
+  static reportReaderProgress(page: number, total: number): void {
+    const channel = EntryAbility.nativeReaderChannel;
+    if (channel == null) {
+      return;
+    }
+    interface ReaderProgress {
+      page: number;
+      total: number;
+    }
+    const progress: ReaderProgress = { page: page, total: total };
+    try {
+      channel.invokeMethod('onProgress', progress);
+      Log.i(TAG, `native_reader onProgress: page=${page}, total=${total}`);
+    } catch (e) {
+      Log.e(TAG, "native_reader onProgress push failed: " + JSON.stringify(e));
+    }
   }
 
   /**

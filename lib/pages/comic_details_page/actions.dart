@@ -170,13 +170,21 @@ abstract mixin class _ComicPageActions {
       final readerMode =
           appdata.settings['readerMode'] as String? ?? 'galleryLeftToRight';
       final limitImageWidth = appdata.settings['limitImageWidth'] == true;
+      final readerHistory = history;
       return await NativeReader.open(
         images: images,
         initialPage: initialPage,
+        chapter: chapterEp,
         title: comic.title,
         enableAiSuperResolution: enableAiSuperResolution,
         readerMode: readerMode,
         limitImageWidth: limitImageWidth,
+        onProgress: (page) {
+          if (readerHistory == null) return;
+          readerHistory.ep = chapterEp;
+          readerHistory.page = page;
+          unawaited(HistoryManager().addHistoryAsync(readerHistory));
+        },
       );
     } catch (e) {
       Log.error("ComicPage", "native reader failed, fallback: $e");

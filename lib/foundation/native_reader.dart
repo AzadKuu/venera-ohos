@@ -24,17 +24,21 @@ class NativeReader {
   ///
   /// [images] 图片路径列表（file:// 格式或绝对路径）。
   /// [initialPage] 初始页码（0-based）。
+  /// [chapter] 章节号（1-based）。
   /// [title] 漫画标题（显示在顶部栏）。
   /// [enableAiSuperResolution] 是否启用 AI 超分。
+  /// [onProgress] 翻页回调，参数为当前页码（1-based，图片在 images 中的真实序号 + 1）。
   ///
   /// 返回 true 表示成功打开，false 表示失败或平台不支持。
   static Future<bool> open({
     required List<String> images,
     int initialPage = 0,
+    int chapter = 1,
     String title = '',
     bool enableAiSuperResolution = false,
     String readerMode = 'galleryLeftToRight',
     bool limitImageWidth = true,
+    void Function(int page)? onProgress,
   }) async {
     if (!App.isOhos) {
       Log.warning("NativeReader", "not available on this platform");
@@ -45,9 +49,23 @@ class NativeReader {
       return false;
     }
     try {
+      // 注册反向回调：ArkTS 翻页/退出时通过 onProgress 上报当前页码（1-based）。
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'onProgress') {
+          final args = call.arguments;
+          if (args is Map) {
+            final page = args['page'];
+            if (page is int) {
+              onProgress?.call(page);
+            }
+          }
+        }
+        return null;
+      });
       final result = await _channel.invokeMethod<bool>('open', {
         'images': images,
         'initialPage': initialPage,
+        'chapter': chapter,
         'title': title,
         'enableAiSuperResolution': enableAiSuperResolution,
         'readerMode': readerMode,
