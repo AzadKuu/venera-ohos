@@ -23,6 +23,7 @@ import 'foundation/appdata.dart';
 import 'foundation/continuation.dart';
 import 'foundation/ohos_compat.dart';
 import 'foundation/smart_grip.dart';
+import 'foundation/frame_logger.dart';
 import 'headless.dart';
 import 'init.dart';
 
@@ -40,6 +41,7 @@ void main(List<String> args) {
       () async {
         print("[venera] before ensureInitialized");
         WidgetsFlutterBinding.ensureInitialized();
+        FrameLogger.install();
         print("[venera] after ensureInitialized");
         setupOhosCompatibility();
         print("[venera] after setupOhosCompatibility, before init()");

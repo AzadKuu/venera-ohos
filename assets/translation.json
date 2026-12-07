@@ -557,7 +557,10 @@
     "Change": "修改",
     "PIN is stored locally and cannot be recovered. If forgotten, app data must be cleared.": "PIN 仅保存在本机并且无法找回，遗忘后需清除应用数据",
     "Use PIN to unlock": "使用 PIN 码解锁",
-    "About PIN": "关于 PIN 码"
+    "About PIN": "关于 PIN 码",
+    "Capture Log": "抓取日志",
+    "Log saved, please send it back": "日志已保存，请把它发给我",
+    "Log save cancelled": "已取消保存日志"
   },
   "zh_TW": {
     "Home": "首頁",
@@ -1117,6 +1120,9 @@
     "Change": "修改",
     "PIN is stored locally and cannot be recovered. If forgotten, app data must be cleared.": "PIN 僅儲存於本機並且無法找回，遺忘後需清除應用資料",
     "Use PIN to unlock": "使用 PIN 碼解鎖",
-    "About PIN": "關於 PIN 碼"
+    "About PIN": "關於 PIN 碼",
+    "Capture Log": "擷取日誌",
+    "Log saved, please send it back": "日誌已儲存，請把它傳給我",
+    "Log save cancelled": "已取消儲存日誌"
   }
 }

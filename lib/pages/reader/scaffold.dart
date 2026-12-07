@@ -276,6 +276,21 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
                   ),
                 ),
               Tooltip(
+                message: "Capture Log".tl,
+                child: IconButton(
+                  icon: const Icon(Icons.bug_report_outlined),
+                  onPressed: () async {
+                    final ok = await capturePerfLog(source: "reader");
+                    if (!mounted) return;
+                    context.showMessage(
+                      message: ok
+                          ? "Log saved, please send it back".tl
+                          : "Log save cancelled".tl,
+                    );
+                  },
+                ),
+              ),
+              Tooltip(
                 message: "Settings".tl,
                 child: IconButton(
                   icon: const Icon(Icons.settings),
