@@ -1,6 +1,7 @@
 import { ImageKnifeComponent, ImageKnifeView, ImageKnifeOption } from '@ohos/imageknifepro';
 import { AiSuperResolutionHelper } from '../utils/AiSuperResolutionHelper';
 import { Log } from '@ohos/flutter_ohos';
+import EntryAbility from '../entryability/EntryAbility';
 import image from '@ohos.multimedia.image';
 import router from '@ohos.router';
 import display from '@ohos.display';
@@ -25,6 +26,7 @@ struct NativeReader {
 
   private images: string[] = [];
   private title: string = '';
+  private chapter: number = 1;
   private enableAiSuperResolution: boolean = false;
   private readerMode: string = 'galleryLeftToRight';
   private limitImageWidth: boolean = true;
@@ -34,6 +36,9 @@ struct NativeReader {
   private superResolvedPages: Set<number> = new Set();
   private winInstance: window.Window | null = null;
   private pageHeights: number[] = [];
+  // 进度回传防抖：翻页后延迟上报，最后一页 / 退出时立即 flush。
+  private progressTimer: number = -1;
+  private pendingPage: number = -1;
 
   private isGallery(): boolean {
     return this.readerMode.startsWith('gallery');
@@ -69,6 +74,7 @@ struct NativeReader {
       if (centerY < accumulated) {
         this.currentIndex = i;
         this.preloadSuperResolve(i);
+        this.reportProgress();
         return;
       }
     }
@@ -76,7 +82,40 @@ struct NativeReader {
     if (this.pageHeights.length > 0) {
       this.currentIndex = this.pageHeights.length - 1;
       this.preloadSuperResolve(this.currentIndex);
+      this.reportProgress();
     }
+  }
+
+  // 翻页后回传阅读进度（1-based 真实页码）给 Dart 侧，带 400ms 防抖。
+  // 最后一页立即 flush，避免用户读完直接退出时进度丢失。
+  private reportProgress() {
+    if (this.images.length <= 0) return;
+    const page = this.displayPage();
+    const total = this.images.length;
+    if (page < 1 || page > total) return;
+    this.pendingPage = page;
+    if (this.progressTimer >= 0) {
+      clearTimeout(this.progressTimer);
+    }
+    if (page >= total) {
+      this.flushProgress();
+    } else {
+      this.progressTimer = setTimeout(() => {
+        this.progressTimer = -1;
+        this.flushProgress();
+      }, 400);
+    }
+  }
+
+  // 立即上报待回传的进度（清掉防抖定时器）。
+  private flushProgress() {
+    if (this.progressTimer >= 0) {
+      clearTimeout(this.progressTimer);
+      this.progressTimer = -1;
+    }
+    if (this.pendingPage <= 0) return;
+    EntryAbility.reportReaderProgress(this.pendingPage, this.images.length);
+    this.pendingPage = -1;
   }
 
   onBackPress(): boolean {
@@ -89,6 +128,7 @@ struct NativeReader {
     if (params) {
       this.images = (params['images'] as string[]) ?? [];
       this.title = (params['title'] as string) ?? '';
+      this.chapter = (params['chapter'] as number) ?? 1;
       this.enableAiSuperResolution = (params['enableAiSuperResolution'] as boolean) ?? false;
       this.readerMode = (params['readerMode'] as string) ?? 'galleryLeftToRight';
       this.limitImageWidth = (params['limitImageWidth'] as boolean) ?? true;
@@ -272,6 +312,7 @@ struct NativeReader {
     .onChange((index: number) => {
       this.currentIndex = index;
       this.preloadSuperResolve(index);
+      this.reportProgress();
     })
     .width('100%')
     .height('100%')
@@ -310,8 +351,14 @@ struct NativeReader {
       .onDidZoom((scale: number) => {
         this.zoomScale = scale;
       })
+      // onScroll / onDidScroll 回调里的 yOffset 是「每帧滚动增量」而非绝对偏移，
+      // 直接拿去和累计页高比较会让 currentIndex 永远停在第一页（历史进度也就写不出去），
+      // 因此统一用 Scroller.currentOffset() 的绝对偏移来定位当前页。
       .onScroll((xOffset: number, yOffset: number) => {
-        this.updateCurrentPageByScroll(yOffset);
+        this.updateCurrentPageByScroll(this.scroller.currentOffset().yOffset);
+      })
+      .onDidScroll((xOffset: number, yOffset: number, scrollState: ScrollState) => {
+        this.updateCurrentPageByScroll(this.scroller.currentOffset().yOffset);
       })
     } else {
       List({ scroller: this.scroller }) {
@@ -334,6 +381,7 @@ struct NativeReader {
       .onScrollIndex((start: number, end: number, center: number) => {
         this.currentIndex = center;
         this.preloadSuperResolve(center);
+        this.reportProgress();
       })
     }
   }
@@ -403,6 +451,8 @@ struct NativeReader {
   }
 
   aboutToDisappear() {
+    // 退出前立即 flush 一次，确保翻页后 400ms 内退出的进度也能落库。
+    this.flushProgress();
     if (this.winInstance != null) {
       try {
         this.winInstance.off('windowSizeChange');
