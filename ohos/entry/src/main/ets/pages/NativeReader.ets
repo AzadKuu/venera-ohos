@@ -7,6 +7,9 @@ import router from '@ohos.router';
 import display from '@ohos.display';
 import window from '@ohos.window';
 import common from '@ohos.app.ability.common';
+import inputConsumer from '@ohos.multimodalInput.inputConsumer';
+import { KeyCode } from '@ohos.multimodalInput.keyCode';
+import { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
 
 const TAG = "NativeReader";
 
@@ -39,6 +42,9 @@ struct NativeReader {
   // 进度回传防抖：翻页后延迟上报，最后一页 / 退出时立即 flush。
   private progressTimer: number = -1;
   private pendingPage: number = -1;
+  // 音量键回调：inputConsumer.off 必须传同一个函数引用，保存下来避免退订失败。
+  private volumeUpCallback: ((event: InputKeyEvent) => void) | null = null;
+  private volumeDownCallback: ((event: InputKeyEvent) => void) | null = null;
 
   private isGallery(): boolean {
     return this.readerMode.startsWith('gallery');
@@ -118,6 +124,99 @@ struct NativeReader {
     this.pendingPage = -1;
   }
 
+  // 音量键翻页（与 Flutter 侧语义一致）：
+  // dir = 1 下一页，dir = -1 上一页；RTL 模式下 currentIndex 与阅读顺序相反，方向取反。
+  private stepPage(dir: number): void {
+    const count = this.images.length;
+    if (count <= 0) return;
+    const indexDelta = this.isRightToLeft() ? -dir : dir;
+    const target = this.currentIndex + indexDelta;
+    if (target < 0 || target >= count) {
+      return; // 已在边界，保持不动
+    }
+    if (this.isGallery()) {
+      // Swiper 翻页：changeIndex 会触发 onChange，进而更新 currentIndex 并上报进度。
+      this.swiperController.changeIndex(target, true);
+    } else if (this.isVertical()) {
+      // 垂直连续模式：滚到目标页顶部，onScroll/onDidScroll 会按滚动位置换算页码并上报进度。
+      let y = 0;
+      for (let i = 0; i < target; i++) {
+        y += this.pageHeights[i] || 0;
+      }
+      const options: ScrollOptions = { xOffset: 0, yOffset: y, animation: true };
+      this.scroller.scrollTo(options);
+    } else {
+      // 横向连续模式（RTL）：按索引滚动，onScrollIndex 会更新 currentIndex 并上报进度。
+      this.scroller.scrollToIndex(target, true);
+    }
+  }
+
+  private nextPage(): void {
+    this.stepPage(1);
+  }
+
+  private prevPage(): void {
+    this.stepPage(-1);
+  }
+
+  // 订阅音量键翻页（KEYCODE_VOLUME_UP=16 上一页，KEYCODE_VOLUME_DOWN=17 下一页）。
+  // 订阅期间系统音量键会被应用接管，页面消失时必须用同一个函数引用 off，
+  // 否则音量键会被永久拦截，回到 Flutter 界面后音量调节失效。
+  private startVolumeListen(): void {
+    if (this.volumeUpCallback != null) {
+      return;
+    }
+    const upCallback = (event: InputKeyEvent): void => {
+      this.prevPage();
+    };
+    const downCallback = (event: InputKeyEvent): void => {
+      this.nextPage();
+    };
+    try {
+      // action: 1 = 只订阅按下事件；isRepeat: false 避免长按时连续翻页失控。
+      const upOptions: inputConsumer.KeyPressedConfig = {
+        key: KeyCode.KEYCODE_VOLUME_UP,
+        action: 1,
+        isRepeat: false
+      };
+      const downOptions: inputConsumer.KeyPressedConfig = {
+        key: KeyCode.KEYCODE_VOLUME_DOWN,
+        action: 1,
+        isRepeat: false
+      };
+      inputConsumer.on('keyPressed', upOptions, upCallback);
+      inputConsumer.on('keyPressed', downOptions, downCallback);
+      this.volumeUpCallback = upCallback;
+      this.volumeDownCallback = downCallback;
+      Log.i(TAG, "volume key listener started");
+    } catch (e) {
+      Log.e(TAG, "volume key listen failed: " + JSON.stringify(e));
+    }
+  }
+
+  // 退订音量键，把按键交还给系统（音量调节恢复）。
+  private stopVolumeListen(): void {
+    const up = this.volumeUpCallback;
+    const down = this.volumeDownCallback;
+    this.volumeUpCallback = null;
+    this.volumeDownCallback = null;
+    try {
+      if (up != null) {
+        inputConsumer.off('keyPressed', up);
+      }
+    } catch (e) {
+      Log.e(TAG, "volume up unsubscribe failed: " + JSON.stringify(e));
+    }
+    try {
+      if (down != null) {
+        inputConsumer.off('keyPressed', down);
+      }
+    } catch (e) {
+      Log.e(TAG, "volume down unsubscribe failed: " + JSON.stringify(e));
+    }
+    Log.i(TAG, "volume key listener stopped");
+  }
+
   onBackPress(): boolean {
     router.back();
     return true;
@@ -150,6 +249,7 @@ struct NativeReader {
 
     this.preloadSuperResolve(this.currentIndex);
     this.loadWindowSize();
+    this.startVolumeListen();
   }
 
   // 预计算每页在垂直连续模式下的实际高度（vp），用于滚动时定位当前页。
@@ -451,6 +551,8 @@ struct NativeReader {
   }
 
   aboutToDisappear() {
+    // 先退订音量键，避免页面退出后系统音量键仍被拦截。
+    this.stopVolumeListen();
     // 退出前立即 flush 一次，确保翻页后 400ms 内退出的进度也能落库。
     this.flushProgress();
     if (this.winInstance != null) {
