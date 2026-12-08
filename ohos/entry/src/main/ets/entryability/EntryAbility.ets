@@ -291,7 +291,7 @@ export default class EntryAbility extends FlutterAbility {
     Log.i(TAG, "venera/media channel registered");
   }
 
-  private static async saveImageToGallery(
+  static async saveImageToGallery(
     context: common.UIAbilityContext,
     sourcePath: string,
     fileName: string,

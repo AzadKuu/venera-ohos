@@ -47,6 +47,10 @@ struct NativeReader {
   // 不走 ImageKnife：在 Scroll+ForEach 里 ImageKnife 的刷新不可靠。
   private onlinePaths: string[] = [];
   private onlineLoading: Set<number> = new Set();
+  // 章节标题列表（目录用）。在线模式来自 Dart 传参，本地模式用「第 N 话」占位。
+  private chapters: string[] = [];
+  @State showChapterList: boolean = false;
+  @State savingImage: boolean = false;
   // 切章防抖锁：末页连续点击/滚动会触发多次 requestChapterChange，
   // 加锁避免 Dart 侧并发加载、多次 replaceUrl 竞态。
   private chapterChangeLock: boolean = false;
@@ -309,6 +313,64 @@ struct NativeReader {
     }, 1000);
   }
 
+  // 目录跳章：按绝对章号切换。在线模式直接回传目标章号；本地模式回传增量
+  // （Dart 侧本地实现是 targetEp + delta，所以传差值等价于绝对跳章）。
+  private jumpToChapter(targetEp: number): void {
+    this.showChapterList = false;
+    if (targetEp < 1 || targetEp > this.totalChapters) return;
+    if (targetEp === this.chapter) return;
+    if (this.chapterChangeLock) return;
+    this.flushProgress();
+    this.chapterChangeLock = true;
+    if (this.isOnline()) {
+      EntryAbility.reportOnlineChapterChange(targetEp);
+    } else {
+      EntryAbility.reportChapterChange(targetEp - this.chapter);
+    }
+    setTimeout(() => {
+      this.chapterChangeLock = false;
+    }, 1500);
+  }
+
+  // 保存当前页到系统相册（复用 venera/media 通道里已验证的 showAssetsCreationDialog 链路）。
+  private async saveCurrentImage(): Promise<void> {
+    if (this.savingImage) return;
+    const index = this.currentIndex;
+    let path = '';
+    if (this.isOnline()) {
+      path = (index >= 0 && index < this.onlinePaths.length) ? this.onlinePaths[index] : '';
+      if (path.length === 0) {
+        this.loadOnlineImage(index);
+        promptAction.showToast({ message: '图片还没加载好，稍后再试', duration: 2000 });
+        return;
+      }
+    } else {
+      const raw = (index >= 0 && index < this.images.length) ? this.images[index] : '';
+      path = this.normalizePath(raw);
+      if (path.startsWith('file://')) {
+        path = path.substring(7);
+      }
+    }
+    if (path.length === 0) {
+      promptAction.showToast({ message: '当前页没有可保存的图片', duration: 2000 });
+      return;
+    }
+    this.savingImage = true;
+    try {
+      const context = getContext(this) as common.UIAbilityContext;
+      const lower = path.toLowerCase();
+      const ext = lower.endsWith('.png') ? 'png' : (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) ? 'jpg' : 'webp';
+      const name = `venera_${this.chapter}_${index + 1}.${ext}`;
+      const ok = await EntryAbility.saveImageToGallery(context, path, name);
+      promptAction.showToast({ message: ok ? '已保存到相册' : '已取消', duration: 2000 });
+    } catch (e) {
+      Log.e(TAG, `saveCurrentImage failed: ${JSON.stringify(e)}`);
+      promptAction.showToast({ message: '保存失败', duration: 2000 });
+    } finally {
+      this.savingImage = false;
+    }
+  }
+
   private showNoMoreChapterToast(isNext: boolean): void {
     try {
       promptAction.showToast({
@@ -404,12 +466,18 @@ struct NativeReader {
         this.canPrev = this.chapter > 1;
         this.canNext = this.chapter < this.totalChapters;
         this.images = new Array(total).fill('');
+        this.chapters = chapters;
       } else {
         this.images = (params['images'] as string[]) ?? [];
         this.title = (params['title'] as string) ?? '';
         this.totalChapters = (params['totalChapters'] as number) ?? 1;
         this.canPrev = (params['canPrev'] as boolean) ?? false;
         this.canNext = (params['canNext'] as boolean) ?? false;
+        const locale = new Array<string>(Math.max(0, this.totalChapters));
+        for (let i = 0; i < locale.length; i++) {
+          locale[i] = `第${i + 1}话`;
+        }
+        this.chapters = locale;
       }
       let initialPage = (params['initialPage'] as number) ?? 0;
       if (this.isRightToLeft()) {
@@ -1017,20 +1085,113 @@ struct NativeReader {
     .backdropBlur(20)
   }
 
-  // ── 悬浮底部工具栏：毛玻璃半透明背景 + 底部导航栏避让 ──
+  // ── 悬浮底部工具栏：目录 / 上一章 / 页码 / 下一章 / 存图 ──
   @Builder
   BottomBar() {
     Row() {
+      Text('目录')
+        .fontSize(13)
+        .fontColor('#FFFFFF')
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(6)
+        .backgroundColor('rgba(255,255,255,0.14)')
+        .onClick(() => {
+          this.showChapterList = true;
+        })
+
+      Text('上一章')
+        .fontSize(13)
+        .fontColor(this.canPrev ? '#FFFFFF' : 'rgba(255,255,255,0.35)')
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(6)
+        .backgroundColor('rgba(255,255,255,0.14)')
+        .margin({ left: 6 })
+        .onClick(() => {
+          this.requestChapterChange(-1);
+        })
+
       Text(`${this.displayPage()} / ${this.images.length}`)
         .fontSize(14)
         .fontColor('#FFFFFF')
         .textAlign(TextAlign.Center)
+        .layoutWeight(1)
+
+      Text('下一章')
+        .fontSize(13)
+        .fontColor(this.canNext ? '#FFFFFF' : 'rgba(255,255,255,0.35)')
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(6)
+        .backgroundColor('rgba(255,255,255,0.14)')
+        .onClick(() => {
+          this.requestChapterChange(1);
+        })
+
+      Text(this.savingImage ? '保存中' : '存图')
+        .fontSize(13)
+        .fontColor('#FFFFFF')
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(6)
+        .backgroundColor('rgba(255,255,255,0.14)')
+        .margin({ left: 6 })
+        .onClick(() => {
+          this.saveCurrentImage();
+        })
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 8, bottom: this.bottomStatusBarHeightVp + 8 })
     .backgroundColor('rgba(0,0,0,0.5)')
     .backdropBlur(20)
     .justifyContent(FlexAlign.Center)
+    .position({ x: 0, y: '100%' })
+    .translate({ y: '-100%' })
+  }
+
+  // ── 目录面板：底部半屏列表，当前话高亮，点击跳章 ──
+  @Builder
+  ChapterPanel() {
+    Column() {
+      Row() {
+        Text('目录')
+          .fontSize(16)
+          .fontColor('#FFFFFF')
+          .fontWeight(FontWeight.Medium)
+          .layoutWeight(1)
+        Text('关闭')
+          .fontSize(14)
+          .fontColor('rgba(255,255,255,0.7)')
+          .onClick(() => {
+            this.showChapterList = false;
+          })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 12, bottom: 8 })
+
+      List({ space: 2 }) {
+        ForEach(this.chapters, (name: string, index: number) => {
+          ListItem() {
+            Text(name.length > 0 ? name : `第${index + 1}话`)
+              .fontSize(15)
+              .fontColor(index + 1 === this.chapter ? '#4FC3F7' : '#FFFFFF')
+              .fontWeight(index + 1 === this.chapter ? FontWeight.Bold : FontWeight.Normal)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 11, bottom: 11 })
+          }
+          .onClick(() => {
+            this.jumpToChapter(index + 1);
+          })
+        }, (name: string, index: number) => `${index}_${name}`)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
+    }
+    .width('100%')
+    .height('62%')
+    .backgroundColor('rgba(24,24,24,0.96)')
+    .borderRadius({ topLeft: 16, topRight: 16 })
     .position({ x: 0, y: '100%' })
     .translate({ y: '-100%' })
   }
@@ -1049,6 +1210,10 @@ struct NativeReader {
 
       if (this.showUI) {
         this.BottomBar()
+      }
+
+      if (this.showChapterList) {
+        this.ChapterPanel()
       }
     }
     .width('100%')
