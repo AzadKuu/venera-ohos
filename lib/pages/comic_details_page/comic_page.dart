@@ -260,41 +260,66 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     int ep,
     int page,
   ) async {
-    try {
-      final images = await LocalManager().getImages(
-        localComic.id,
-        ComicType.local,
-        ep,
-      );
-      if (images.isEmpty) return;
-      final readerHistory = HistoryManager().findLatest(
-            null,
-            localComic.id,
-            ComicType.local,
-          ) ??
-          History.fromModel(model: localComic, ep: 0, page: 0);
-      final initialPage = page > 0 ? page - 1 : 0;
-      final enableAiSuperResolution =
-          appdata.settings['enableAiSuperResolution'] == true;
-      final readerMode = appdata.settings['readerMode'] as String? ?? 'galleryLeftToRight';
-      final limitImageWidth = appdata.settings['limitImageWidth'] == true;
-      await NativeReader.open(
-        images: images,
-        initialPage: initialPage,
-        chapter: ep,
-        title: localComic.title,
-        enableAiSuperResolution: enableAiSuperResolution,
-        readerMode: readerMode,
-        limitImageWidth: limitImageWidth,
-        onProgress: (page) {
-          readerHistory.ep = ep;
-          readerHistory.page = page;
-          unawaited(HistoryManager().addHistoryAsync(readerHistory));
-        },
-      );
-    } catch (e) {
-      Log.error("ComicPage", "native reader for local failed: $e");
+    final readerHistory = HistoryManager().findLatest(
+          null,
+          localComic.id,
+          ComicType.local,
+        ) ??
+        History.fromModel(model: localComic, ep: 0, page: 0);
+    final enableAiSuperResolution =
+        appdata.settings['enableAiSuperResolution'] == true;
+    final readerMode = appdata.settings['readerMode'] as String? ?? 'galleryLeftToRight';
+    final limitImageWidth = appdata.settings['limitImageWidth'] == true;
+    final totalChapters = localComic.chapters?.length ?? 1;
+
+    Future<void> openChapter(
+      int targetEp,
+      int targetPage, {
+      bool replace = false,
+      bool toLastPage = false,
+    }) async {
+      try {
+        final images = await LocalManager().getImages(
+          localComic.id,
+          ComicType.local,
+          targetEp,
+        );
+        if (images.isEmpty) return;
+        final initialPage = toLastPage
+            ? images.length - 1
+            : (targetPage > 0 ? targetPage - 1 : 0);
+        readerHistory.ep = targetEp;
+        readerHistory.page = initialPage + 1;
+        unawaited(HistoryManager().addHistoryAsync(readerHistory));
+        await NativeReader.open(
+          images: images,
+          initialPage: initialPage,
+          chapter: targetEp,
+          totalChapters: totalChapters,
+          canPrev: targetEp > 1,
+          canNext: targetEp < totalChapters,
+          replace: replace,
+          title: localComic.title,
+          enableAiSuperResolution: enableAiSuperResolution,
+          readerMode: readerMode,
+          limitImageWidth: limitImageWidth,
+          onProgress: (p) {
+            readerHistory.ep = targetEp;
+            readerHistory.page = p;
+            unawaited(HistoryManager().addHistoryAsync(readerHistory));
+          },
+          onChapterChange: (delta) async {
+            final newEp = targetEp + delta;
+            if (newEp < 1 || newEp > totalChapters) return;
+            await openChapter(newEp, 1, replace: true, toLastPage: delta < 0);
+          },
+        );
+      } catch (e) {
+        Log.error("ComicPage", "native reader for local failed: $e");
+      }
     }
+
+    await openChapter(ep, page);
   }
 
   @override

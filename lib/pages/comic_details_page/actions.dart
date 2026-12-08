@@ -155,41 +155,69 @@ abstract mixin class _ComicPageActions {
   /// 返回 true 表示已成功打开原生阅读器，false 时由调用方回退到 Flutter 阅读器。
   Future<bool> _openNativeReader([int? ep, int? page, int? group]) async {
     final chapterEp = ep ?? 1;
-    try {
-      final images = await LocalManager().getImages(
-        comic.id,
-        comic.comicType,
-        chapterEp,
-      );
-      if (images.isEmpty) {
+    final readerHistory = history;
+    final enableAiSuperResolution =
+        appdata.settings['enableAiSuperResolution'] == true;
+    final readerMode =
+        appdata.settings['readerMode'] as String? ?? 'galleryLeftToRight';
+    final limitImageWidth = appdata.settings['limitImageWidth'] == true;
+    final totalChapters = comic.chapters?.length ?? 1;
+
+    Future<bool> openChapter(
+      int targetEp,
+      int targetPage, {
+      bool replace = false,
+      bool toLastPage = false,
+    }) async {
+      try {
+        final images = await LocalManager().getImages(
+          comic.id,
+          comic.comicType,
+          targetEp,
+        );
+        if (images.isEmpty) {
+          return false;
+        }
+        final initialPage = toLastPage
+            ? images.length - 1
+            : (targetPage > 0 ? targetPage - 1 : 0);
+        // 切章后立即把当前话/页写回，避免切章后立刻退出导致进度停留在旧话。
+        if (readerHistory != null) {
+          readerHistory.ep = targetEp;
+          readerHistory.page = initialPage + 1;
+          unawaited(HistoryManager().addHistoryAsync(readerHistory));
+        }
+        return await NativeReader.open(
+          images: images,
+          initialPage: initialPage,
+          chapter: targetEp,
+          totalChapters: totalChapters,
+          canPrev: targetEp > 1,
+          canNext: targetEp < totalChapters,
+          replace: replace,
+          title: comic.title,
+          enableAiSuperResolution: enableAiSuperResolution,
+          readerMode: readerMode,
+          limitImageWidth: limitImageWidth,
+          onProgress: (p) {
+            if (readerHistory == null) return;
+            readerHistory.ep = targetEp;
+            readerHistory.page = p;
+            unawaited(HistoryManager().addHistoryAsync(readerHistory));
+          },
+          onChapterChange: (delta) async {
+            final newEp = targetEp + delta;
+            if (newEp < 1 || newEp > totalChapters) return;
+            await openChapter(newEp, 1, replace: true, toLastPage: delta < 0);
+          },
+        );
+      } catch (e) {
+        Log.error("ComicPage", "native reader failed, fallback: $e");
         return false;
       }
-      final initialPage = (page != null && page > 0) ? page - 1 : 0;
-      final enableAiSuperResolution =
-          appdata.settings['enableAiSuperResolution'] == true;
-      final readerMode =
-          appdata.settings['readerMode'] as String? ?? 'galleryLeftToRight';
-      final limitImageWidth = appdata.settings['limitImageWidth'] == true;
-      final readerHistory = history;
-      return await NativeReader.open(
-        images: images,
-        initialPage: initialPage,
-        chapter: chapterEp,
-        title: comic.title,
-        enableAiSuperResolution: enableAiSuperResolution,
-        readerMode: readerMode,
-        limitImageWidth: limitImageWidth,
-        onProgress: (page) {
-          if (readerHistory == null) return;
-          readerHistory.ep = chapterEp;
-          readerHistory.page = page;
-          unawaited(HistoryManager().addHistoryAsync(readerHistory));
-        },
-      );
-    } catch (e) {
-      Log.error("ComicPage", "native reader failed, fallback: $e");
-      return false;
     }
+
+    return await openChapter(chapterEp, page ?? 1);
   }
 
   /// 打开 Flutter 阅读器（原有逻辑）。

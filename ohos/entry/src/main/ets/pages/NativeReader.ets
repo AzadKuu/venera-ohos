@@ -3,6 +3,7 @@ import { AiSuperResolutionHelper } from '../utils/AiSuperResolutionHelper';
 import { Log } from '@ohos/flutter_ohos';
 import EntryAbility from '../entryability/EntryAbility';
 import image from '@ohos.multimedia.image';
+import promptAction from '@ohos.promptAction';
 import router from '@ohos.router';
 import display from '@ohos.display';
 import window from '@ohos.window';
@@ -32,6 +33,12 @@ struct NativeReader {
   private images: string[] = [];
   private title: string = '';
   private chapter: number = 1;
+  private totalChapters: number = 1;
+  private canPrev: boolean = false;
+  private canNext: boolean = false;
+  // 切章防抖锁：末页连续点击/滚动会触发多次 requestChapterChange，
+  // 加锁避免 Dart 侧并发加载、多次 replaceUrl 竞态。
+  private chapterChangeLock: boolean = false;
   private enableAiSuperResolution: boolean = false;
   private readerMode: string = 'galleryLeftToRight';
   private limitImageWidth: boolean = true;
@@ -134,7 +141,9 @@ struct NativeReader {
     const indexDelta = this.isRightToLeft() ? -dir : dir;
     const target = this.currentIndex + indexDelta;
     if (target < 0 || target >= count) {
-      return; // 已在边界，保持不动
+      // 已在边界：请求切章（dir 即阅读方向的 delta，RTL 下自动取反后仍正确）。
+      this.requestChapterChange(dir);
+      return;
     }
     if (this.isGallery()) {
       // Swiper 翻页：changeIndex 会触发 onChange，进而更新 currentIndex 并上报进度。
@@ -159,6 +168,50 @@ struct NativeReader {
 
   private prevPage(): void {
     this.stepPage(-1);
+  }
+
+  // 末页/首页继续翻页（或连续模式滚到底）时请求切章。
+  // delta = 1 下一话，delta = -1 上一话。边界（无上/下一话）时轻提示并保持原地。
+  private requestChapterChange(delta: number): void {
+    if (this.chapterChangeLock) return;
+    // 先 flush 进度，确保旧话最后一页的 onProgress 在切章前送达 Dart 侧，
+    // 避免被新话的 handler 收到而把进度写错章节。
+    this.flushProgress();
+    if (delta > 0) {
+      if (!this.canNext) {
+        this.showNoMoreChapterToast(true);
+        return;
+      }
+    } else if (delta < 0) {
+      if (!this.canPrev) {
+        this.showNoMoreChapterToast(false);
+        return;
+      }
+    } else {
+      return;
+    }
+    this.chapterChangeLock = true;
+    EntryAbility.reportChapterChange(delta);
+    // 若 Dart 侧加载失败未 replace 页面，1s 后解锁允许重试。
+    setTimeout(() => {
+      this.chapterChangeLock = false;
+    }, 1000);
+  }
+
+  private showNoMoreChapterToast(isNext: boolean): void {
+    try {
+      promptAction.showToast({
+        message: isNext ? '没有下一话了' : '没有上一话了',
+        duration: 2000
+      });
+    } catch (e) {
+      Log.e(TAG, "showNoMoreChapterToast failed: " + JSON.stringify(e));
+    }
+  }
+
+  // 连续模式：滚动到达底部边缘（即最后一页底部）时请求下一话。
+  private onContinuousBottomReached(): void {
+    this.requestChapterChange(1);
   }
 
   // 订阅音量键翻页（KEYCODE_VOLUME_UP=16 上一页，KEYCODE_VOLUME_DOWN=17 下一页）。
@@ -230,6 +283,9 @@ struct NativeReader {
       this.images = (params['images'] as string[]) ?? [];
       this.title = (params['title'] as string) ?? '';
       this.chapter = (params['chapter'] as number) ?? 1;
+      this.totalChapters = (params['totalChapters'] as number) ?? 1;
+      this.canPrev = (params['canPrev'] as boolean) ?? false;
+      this.canNext = (params['canNext'] as boolean) ?? false;
       this.enableAiSuperResolution = (params['enableAiSuperResolution'] as boolean) ?? false;
       this.readerMode = (params['readerMode'] as string) ?? 'galleryLeftToRight';
       this.limitImageWidth = (params['limitImageWidth'] as boolean) ?? true;
@@ -510,6 +566,11 @@ struct NativeReader {
       .minZoomScale(1.0)
       .enableBouncesZoom(true)
       .edgeEffect(EdgeEffect.None)
+      .onScrollEdge((side: Edge) => {
+        if (side === Edge.Bottom) {
+          this.onContinuousBottomReached();
+        }
+      })
       .onDidZoom((scale: number) => {
         this.zoomScale = scale;
       })

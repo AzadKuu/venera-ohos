@@ -1062,6 +1062,9 @@ export default class EntryAbility extends FlutterAbility {
       images: string[];
       initialPage: number;
       chapter: number;
+      totalChapters: number;
+      canPrev: boolean;
+      canNext: boolean;
       title: string;
       enableAiSuperResolution: boolean;
       readerMode: string;
@@ -1075,11 +1078,15 @@ export default class EntryAbility extends FlutterAbility {
             const images = call.argument('images') as string[];
             const initialPage = call.argument('initialPage') as number;
             const chapter = call.argument('chapter') as number;
+            const totalChapters = call.argument('totalChapters') as number;
+            const canPrev = call.argument('canPrev') as boolean;
+            const canNext = call.argument('canNext') as boolean;
+            const replace = call.argument('replace') as boolean;
             const title = call.argument('title') as string;
             const enableAiSuperResolution = call.argument('enableAiSuperResolution') as boolean;
             const readerMode = call.argument('readerMode') as string;
             const limitImageWidth = call.argument('limitImageWidth') as boolean;
-            Log.i(TAG, `native_reader open: ${images?.length} images, page=${initialPage}, chapter=${chapter}, aiSr=${enableAiSuperResolution}, mode=${readerMode}`);
+            Log.i(TAG, `native_reader open: ${images?.length} images, page=${initialPage}, chapter=${chapter}/${totalChapters}, aiSr=${enableAiSuperResolution}, mode=${readerMode}, replace=${replace}`);
             if (images == null || images.length == 0) {
               result.success(false);
               break;
@@ -1089,15 +1096,27 @@ export default class EntryAbility extends FlutterAbility {
                 images: images,
                 initialPage: initialPage ?? 0,
                 chapter: chapter ?? 1,
+                totalChapters: totalChapters ?? 1,
+                canPrev: canPrev ?? false,
+                canNext: canNext ?? false,
                 title: title ?? '',
                 enableAiSuperResolution: enableAiSuperResolution ?? false,
                 readerMode: readerMode ?? 'galleryLeftToRight',
                 limitImageWidth: limitImageWidth ?? true,
               };
-              router.pushUrl({
-                url: 'pages/NativeReader',
-                params: params
-              });
+              // 切章时 replaceUrl 替换当前 NativeReader 页面，避免路由栈无限增长
+              // （否则每切一话 push 一层，返回键要一层层退回旧话）。
+              if (replace === true) {
+                router.replaceUrl({
+                  url: 'pages/NativeReader',
+                  params: params
+                });
+              } else {
+                router.pushUrl({
+                  url: 'pages/NativeReader',
+                  params: params
+                });
+              }
               result.success(true);
             } catch (e) {
               Log.e(TAG, "native_reader open failed: " + JSON.stringify(e));
@@ -1138,6 +1157,32 @@ export default class EntryAbility extends FlutterAbility {
       Log.i(TAG, `native_reader onProgress: page=${page}, total=${total}`);
     } catch (e) {
       Log.e(TAG, "native_reader onProgress push failed: " + JSON.stringify(e));
+    }
+  }
+
+  /**
+   * 供 NativeReader 页面调用：末页/首页继续翻页时请求切章（onChapterChange）。
+   *
+   * delta 为 +1（下一话）或 -1（上一话）。Dart 侧收到后加载目标章节图片，
+   * 再通过 NativeReader.open(replace=true) 替换当前页面。是否真的可切章由
+   * 页面在调用前根据 canPrev/canNext 判断，这里只负责透传。
+   *
+   * @param delta 切章方向：+1 下一话，-1 上一话。
+   */
+  static reportChapterChange(delta: number): void {
+    const channel = EntryAbility.nativeReaderChannel;
+    if (channel == null) {
+      return;
+    }
+    interface ChapterChange {
+      delta: number;
+    }
+    const change: ChapterChange = { delta: delta };
+    try {
+      channel.invokeMethod('onChapterChange', change);
+      Log.i(TAG, `native_reader onChapterChange: delta=${delta}`);
+    } catch (e) {
+      Log.e(TAG, "native_reader onChapterChange push failed: " + JSON.stringify(e));
     }
   }
 

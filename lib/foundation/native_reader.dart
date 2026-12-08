@@ -25,20 +25,30 @@ class NativeReader {
   /// [images] 图片路径列表（file:// 格式或绝对路径）。
   /// [initialPage] 初始页码（0-based）。
   /// [chapter] 章节号（1-based）。
+  /// [totalChapters] 总章节数（用于切章边界判断）。
+  /// [canPrev] 是否存在上一话。
+  /// [canNext] 是否存在下一话。
+  /// [replace] 是否替换当前原生阅读器页面（切章时置 true，避免路由栈无限增长）。
   /// [title] 漫画标题（显示在顶部栏）。
   /// [enableAiSuperResolution] 是否启用 AI 超分。
   /// [onProgress] 翻页回调，参数为当前页码（1-based，图片在 images 中的真实序号 + 1）。
+  /// [onChapterChange] 切章回调，参数为 delta（+1 下一话 / -1 上一话）。
   ///
   /// 返回 true 表示成功打开，false 表示失败或平台不支持。
   static Future<bool> open({
     required List<String> images,
     int initialPage = 0,
     int chapter = 1,
+    int totalChapters = 1,
+    bool canPrev = false,
+    bool canNext = false,
+    bool replace = false,
     String title = '',
     bool enableAiSuperResolution = false,
     String readerMode = 'galleryLeftToRight',
     bool limitImageWidth = true,
     void Function(int page)? onProgress,
+    Future<void> Function(int delta)? onChapterChange,
   }) async {
     if (!App.isOhos) {
       Log.warning("NativeReader", "not available on this platform");
@@ -49,7 +59,8 @@ class NativeReader {
       return false;
     }
     try {
-      // 注册反向回调：ArkTS 翻页/退出时通过 onProgress 上报当前页码（1-based）。
+      // 注册反向回调：ArkTS 翻页/退出时通过 onProgress 上报当前页码（1-based），
+      // 在末页/首页继续翻页时通过 onChapterChange 上报切章请求（delta = ±1）。
       _channel.setMethodCallHandler((call) async {
         if (call.method == 'onProgress') {
           final args = call.arguments;
@@ -59,6 +70,14 @@ class NativeReader {
               onProgress?.call(page);
             }
           }
+        } else if (call.method == 'onChapterChange') {
+          final args = call.arguments;
+          if (args is Map) {
+            final delta = args['delta'];
+            if (delta is int) {
+              unawaited(onChapterChange?.call(delta));
+            }
+          }
         }
         return null;
       });
@@ -66,6 +85,10 @@ class NativeReader {
         'images': images,
         'initialPage': initialPage,
         'chapter': chapter,
+        'totalChapters': totalChapters,
+        'canPrev': canPrev,
+        'canNext': canNext,
+        'replace': replace,
         'title': title,
         'enableAiSuperResolution': enableAiSuperResolution,
         'readerMode': readerMode,
