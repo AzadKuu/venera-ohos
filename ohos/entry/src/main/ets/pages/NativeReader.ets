@@ -358,13 +358,17 @@ struct NativeReader {
     try {
       const context = getContext(this) as common.UIAbilityContext;
       this.onlineCacheDir = context.cacheDir + '/venera_online';
-      fs.accessSync(this.onlineCacheDir);
-    } catch (e) {
       try {
-        fs.mkdirSync(this.onlineCacheDir);
-      } catch (e2) {
-        Log.e(TAG, "mkdir online cache dir failed: " + JSON.stringify(e2));
+        // 递归创建：cacheDir 一定存在，但子目录可能还没建过。
+        fs.mkdirSync(this.onlineCacheDir, true);
+      } catch (e) {
+        // 已存在时返回 13900001（EEXIST），属于正常情况。
+        Log.w(TAG, "mkdir online cache dir returned: " + JSON.stringify(e));
       }
+      const stat = fs.statSync(this.onlineCacheDir);
+      Log.w(TAG, "online cache dir ready, isDirectory=" + stat.isDirectory());
+    } catch (e) {
+      Log.e(TAG, "initOnlineCacheDir failed: " + JSON.stringify(e) + ", path=" + this.onlineCacheDir);
     }
   }
 
@@ -421,14 +425,29 @@ struct NativeReader {
   // 把图片字节写到 cacheDir/venera_online/<index>.img，再交给 ImageKnife 加载。
   private saveOnlineImage(index: number, bytes: Uint8Array): void {
     try {
+      if (bytes.byteLength <= 0) {
+        Log.w(TAG, `saveOnlineImage empty bytes index=${index}`);
+        this.setOnlinePageState(index, 2);
+        return;
+      }
       const path = this.onlineCacheDir + '/' + index + '.img';
+      // Uint8Array 可能是更大 buffer 的视图，必须只写自己的区间，否则会写入脏数据。
+      const buf: ArrayBuffer = (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength)
+        ? (bytes.buffer as ArrayBuffer)
+        : (bytes.slice().buffer as ArrayBuffer);
       const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      fs.writeSync(file.fd, bytes.buffer);
+      fs.writeSync(file.fd, buf);
       fs.closeSync(file);
+      const size = fs.statSync(path).size;
+      if (size <= 0) {
+        Log.w(TAG, `saveOnlineImage wrote 0 bytes index=${index}`);
+        this.setOnlinePageState(index, 2);
+        return;
+      }
       this.pageOptions[index].loadSrc = path;
       this.setOnlinePageState(index, 1);
     } catch (e) {
-      Log.e(TAG, `saveOnlineImage fail index=${index}: ${JSON.stringify(e)}`);
+      Log.e(TAG, `saveOnlineImage fail index=${index}, bytes=${bytes.byteLength}: ${JSON.stringify(e)}`);
       this.setOnlinePageState(index, 2);
     }
   }

@@ -1215,6 +1215,42 @@ export default class EntryAbility extends FlutterAbility {
   }
 
   /**
+   * 把 Dart 侧回传的字节载荷统一成 Uint8Array。
+   * flutter_ohos 的 StandardMessageCodec 在不同版本里可能给出 Uint8Array、
+   * ArrayBuffer 或 number[]，这里全部兼容，避免因为类型判断不一致导致
+   * 图片加载失败却看不到原因。
+   */
+  static toUint8Array(value: Any): Uint8Array | null {
+    if (value == null) {
+      return null;
+    }
+    if (value instanceof Uint8Array) {
+      return value;
+    }
+    if (value instanceof ArrayBuffer) {
+      return new Uint8Array(value as ArrayBuffer);
+    }
+    if (Array.isArray(value)) {
+      const nums = value as number[];
+      const out = new Uint8Array(nums.length);
+      for (let i = 0; i < nums.length; i++) {
+        out[i] = nums[i];
+      }
+      return out;
+    }
+    return null;
+  }
+
+  /** 仅在出错时使用：描述无法识别的载荷，方便定位类型问题。 */
+  static describePayload(value: Any): string {
+    if (value == null) {
+      return 'null';
+    }
+    const name = (value as object)?.constructor?.name ?? typeof value;
+    return `type=${typeof value}, ctor=${name}`;
+  }
+
+  /**
    * 供 NativeReader 页面调用：请求在线漫画单张图片的字节。
    * 通过 invokeMethod('getImage') 反向调用 Dart 侧，回调返回 Uint8Array。
    */
@@ -1236,9 +1272,12 @@ export default class EntryAbility extends FlutterAbility {
     const args: GetImageArgs = { index: index, chapter: chapter };
     const callback: MethodResult = {
       success: (result: Any) => {
-        if (result instanceof Uint8Array) {
-          onSuccess(result);
+        const bytes = EntryAbility.toUint8Array(result);
+        if (bytes != null && bytes.byteLength > 0) {
+          onSuccess(bytes);
         } else {
+          Log.w(TAG, "native_reader_online getImage unexpected payload: "
+            + EntryAbility.describePayload(result));
           onError();
         }
       },
