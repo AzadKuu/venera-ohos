@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/log.dart';
+import 'package:venera/pages/settings/settings_page.dart';
 
 /// 鸿蒙原生阅读器（ArkTS + @ohos/imageknifepro + AI 超分）Dart 侧封装。
 ///
@@ -47,6 +48,8 @@ class NativeReader {
     bool enableAiSuperResolution = false,
     String readerMode = 'galleryLeftToRight',
     bool limitImageWidth = true,
+    String comicId = '',
+    String comicSource = 'local',
     void Function(int page)? onProgress,
     Future<void> Function(int delta)? onChapterChange,
   }) async {
@@ -78,6 +81,14 @@ class NativeReader {
               unawaited(onChapterChange?.call(delta));
             }
           }
+        } else if (call.method == 'openSettings') {
+          // ArkTS 顶部栏的「设置」按钮：打开 Flutter 阅读设置页。
+          await App.rootContext.to(
+            () => ReaderSettingsPage(
+              comicId: comicId.isEmpty ? null : comicId,
+              comicSource: comicSource,
+            ),
+          );
         }
         return null;
       });

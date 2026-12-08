@@ -6,6 +6,7 @@ import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/network/images.dart';
+import 'package:venera/pages/settings/settings_page.dart';
 
 /// 鸿蒙原生阅读器（在线漫画）Dart 侧封装。
 ///
@@ -96,6 +97,12 @@ class NativeReaderOnline {
               await onChapterChange?.call(chapter);
             }
           }
+          return true;
+        } else if (call.method == 'openSettings') {
+          // ArkTS 顶部栏的「设置」按钮：打开 Flutter 阅读设置页。
+          await App.rootContext.to(
+            () => ReaderSettingsPage(comicId: cid, comicSource: sourceKey),
+          );
           return true;
         }
         return null;

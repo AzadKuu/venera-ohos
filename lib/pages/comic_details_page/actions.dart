@@ -203,6 +203,8 @@ abstract mixin class _ComicPageActions {
           canNext: targetEp < totalChapters,
           replace: replace,
           title: comic.title,
+          comicId: comic.id,
+          comicSource: comic.comicType.sourceKey,
           enableAiSuperResolution: enableAiSuperResolution,
           readerMode: readerMode,
           limitImageWidth: limitImageWidth,

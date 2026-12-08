@@ -607,3 +607,23 @@ class __CustomImageProcessingState extends State<_CustomImageProcessing> {
     );
   }
 }
+
+/// 供鸿蒙原生阅读器（ArkTS）跳转的独立阅读设置页。
+///
+/// [ReaderSettings] 是 `part of 'settings_page.dart'`，只能在 part 内实例化，
+/// 因此这里包一层 Scaffold 让它能在独立路由中展示。
+class ReaderSettingsPage extends StatelessWidget {
+  const ReaderSettingsPage({super.key, this.comicId, this.comicSource});
+
+  final String? comicId;
+  final String? comicSource;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text("Reader Settings".tl)),
+      // ReaderSettings 自己就是 SmoothCustomScrollView，不要再套滚动容器。
+      body: ReaderSettings(comicId: comicId, comicSource: comicSource),
+    );
+  }
+}

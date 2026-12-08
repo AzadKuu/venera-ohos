@@ -1075,18 +1075,58 @@ struct NativeReader {
           router.back();
         })
 
-      Text(this.title)
-        .fontSize(16)
-        .fontColor('#FFFFFF')
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
-        .margin({ left: 8 })
+      Column() {
+        Text(this.title)
+          .fontSize(12)
+          .fontColor('rgba(255,255,255,0.7)')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Text(this.chapterLabel())
+          .fontSize(16)
+          .fontColor('#FFFFFF')
+          .fontWeight(FontWeight.Medium)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .margin({ top: 2 })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      .margin({ left: 8 })
+
+      SymbolGlyph($r('sys.symbol.gearshape'))
+        .fontSize(22)
+        .fontColor(['#FFFFFF'])
+        .padding({ left: 8 })
+        .onClick(() => {
+          // Flutter 设置页只能显示在 Flutter 页面之上，先把原生阅读器页退掉，
+          // 再让 Dart 侧 push 设置页；退出阅读器时 aboutToDisappear 会 flush 进度。
+          const online = this.isOnline();
+          router.back();
+          setTimeout(() => {
+            EntryAbility.openReaderSettings(online);
+          }, 300);
+        })
     }
     .width('100%')
     .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 8, bottom: 8 })
     .backgroundColor('rgba(0,0,0,0.5)')
     .backdropBlur(20)
+  }
+
+  /// 顶部栏第二行显示的章节名：在线模式优先用章节标题，否则用「第N话」。
+  private chapterLabel(): string {
+    if (this.isOnline() && this.chapters.length > 0) {
+      const i = this.chapter - 1;
+      if (i >= 0 && i < this.chapters.length) {
+        const name = this.chapters[i];
+        if (name.length > 0) {
+          return name;
+        }
+      }
+    }
+    return `第${this.chapter}话`;
   }
 
   // ── 悬浮底部工具栏：目录 / 上一章 / 页码 / 下一章 / 存图 ──

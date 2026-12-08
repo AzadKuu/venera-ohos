@@ -1356,6 +1356,27 @@ export default class EntryAbility extends FlutterAbility {
   }
 
   /**
+   * 让 Dart 侧打开 Flutter 阅读设置页（ArkTS 顶部栏「设置」按钮调用）。
+   *
+   * [online] 为 true 时走在线阅读器通道，否则走本地阅读器通道。
+   */
+  static openReaderSettings(online: boolean): void {
+    const channel = online
+      ? EntryAbility.nativeReaderOnlineChannel
+      : EntryAbility.nativeReaderChannel;
+    if (channel == null) {
+      Log.e(TAG, "openReaderSettings: channel is null, online=" + online);
+      return;
+    }
+    try {
+      channel.invokeMethod('openSettings', {});
+      Log.i(TAG, "openReaderSettings sent, online=" + online);
+    } catch (e) {
+      Log.e(TAG, "openReaderSettings failed: " + JSON.stringify(e));
+    }
+  }
+
+  /**
    * 供 NativeReader 页面调用：把当前阅读页码回传给 Dart 侧（onProgress）。
    *
    * 通过保存在 nativeReaderChannel 上的 channel 实例反向 invokeMethod。
