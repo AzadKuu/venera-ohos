@@ -43,6 +43,9 @@ struct NativeReader {
   private sourceType: string = 'local';
   // 在线模式图片落盘目录与进行中的请求集合。
   private onlineCacheDir: string = '';
+  // 在线模式每页已落盘的文件路径（空串表示尚未就绪）。用系统 Image 直接读，
+  // 不走 ImageKnife：在 Scroll+ForEach 里 ImageKnife 的刷新不可靠。
+  private onlinePaths: string[] = [];
   private onlineLoading: Set<number> = new Set();
   // 切章防抖锁：末页连续点击/滚动会触发多次 requestChapterChange，
   // 加锁避免 Dart 侧并发加载、多次 replaceUrl 竞态。
@@ -245,6 +248,7 @@ struct NativeReader {
   // dir = 1 下一页，dir = -1 上一页；RTL 模式下 currentIndex 与阅读顺序相反，方向取反。
   private stepPage(dir: number): void {
     const count = this.images.length;
+    Log.w(TAG, `stepPage dir=${dir}, currentIndex=${this.currentIndex}, count=${count}, vertical=${this.isVertical()}, gallery=${this.isGallery()}`);
     if (count <= 0) return;
     const indexDelta = this.isRightToLeft() ? -dir : dir;
     const target = this.currentIndex + indexDelta;
@@ -257,13 +261,8 @@ struct NativeReader {
       // Swiper 翻页：changeIndex 会触发 onChange，进而更新 currentIndex 并上报进度。
       this.swiperController.changeIndex(target, true);
     } else if (this.isVertical()) {
-      // 垂直连续模式：滚到目标页顶部，onScroll/onDidScroll 会按滚动位置换算页码并上报进度。
-      let y = 0;
-      for (let i = 0; i < target; i++) {
-        y += this.pageHeights[i] || 0;
-      }
-      const options: ScrollOptions = { xOffset: 0, yOffset: y, animation: true };
-      this.scroller.scrollTo(options);
+      // 垂直连续模式：滚到目标页顶部，onScroll 会用绝对偏移反推页码并上报进度。
+      this.scrollToPage(target, true);
     } else {
       // 横向连续模式（RTL）：按索引滚动，onScrollIndex 会更新 currentIndex 并上报进度。
       this.scroller.scrollToIndex(target, true);
@@ -430,6 +429,7 @@ struct NativeReader {
         return opt;
       });
       this.pageStates = new Array(this.images.length).fill(0);
+      this.onlinePaths = new Array(this.images.length).fill('');
     } else {
       this.pageOptions = this.images.map((path: string) => {
         const opt = new ImageKnifeOption();
@@ -443,6 +443,23 @@ struct NativeReader {
     this.requestOnlineNeighbors(this.currentIndex);
     this.loadWindowSize();
     this.startVolumeListen();
+    // 垂直连续模式必须自己滚到历史页：Scroll 不会因为 currentIndex 自动定位。
+    // 放到下一帧执行，此时 Scroller 已和 Scroll 绑定，否则 scrollTo 会被忽略（currentOffset 恒为 0）。
+    if (this.isVertical() && this.currentIndex > 0) {
+      setTimeout(() => {
+        this.scrollToPage(this.currentIndex, false);
+      }, 100);
+    }
+  }
+
+  // 滚到指定页顶部（按有效高度累加，未加载的页用占位高度）。
+  private scrollToPage(index: number, animation: boolean): void {
+    if (index < 0 || index >= this.images.length) return;
+    let y = 0;
+    for (let i = 0; i < index; i++) {
+      y += this.effectivePageHeight(i);
+    }
+    this.scroller.scrollTo({ xOffset: 0, yOffset: y, animation: animation });
   }
 
   // 初始化在线模式图片落盘目录（cacheDir/venera_online）。
@@ -536,8 +553,16 @@ struct NativeReader {
         this.setOnlinePageState(index, 2);
         return;
       }
-      this.pageOptions[index].loadSrc = path;
+      this.onlinePaths[index] = path;
+      // 整体替换 pageOptions 数组：配合 ForEach 的 key 变化触发该项重建。
+      const nextOptions = this.pageOptions.slice();
+      const fresh = new ImageKnifeOption();
+      fresh.loadSrc = path;
+      fresh.objectFit = ImageFit.Contain;
+      nextOptions[index] = fresh;
+      this.pageOptions = nextOptions;
       this.setOnlinePageState(index, 1);
+      Log.w(TAG, `online image ready index=${index}, mode=${this.readerMode}, online=${this.isOnline()}, state=${this.pageStates[index]}, src=${this.pageOptions[index].loadSrc}`);
       this.correctPageHeightFromImage(index, path);
     } catch (e) {
       Log.e(TAG, `saveOnlineImage fail index=${index}, bytes=${bytes.byteLength}: ${JSON.stringify(e)}`);
@@ -793,9 +818,20 @@ struct NativeReader {
   @Builder
   VerticalPageBody(index: number) {
     if (this.isPageLoaded(index)) {
-      ImageKnifeView({ imageKnifeOption: this.pageOptions[index], adaptable: true })
-        .width('100%')
-        .backgroundColor('#000000')
+      if (this.isOnline()) {
+        // 在线模式用系统 Image 直接读沙箱文件：字节是我们自己下载落盘的，
+        // 不需要 ImageKnife 的网络/缓存能力，而它在 Scroll+ForEach 里刷新不可靠。
+        Image('file://' + this.onlinePaths[index])
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Contain)
+          .backgroundColor('#000000')
+      } else {
+        // 本地模式保持原生节点 + 自适应高度，行为与之前一致（零回归）。
+        ImageKnifeView({ imageKnifeOption: this.pageOptions[index], adaptable: true })
+          .width('100%')
+          .backgroundColor('#000000')
+      }
     } else if (this.isPageError(index)) {
       this.OnlineError(index)
     } else {
@@ -888,7 +924,8 @@ struct NativeReader {
         Column() {
           ForEach(this.pageOptions, (opt: ImageKnifeOption, index: number) => {
             this.VerticalContinuousPage(index)
-          }, (opt: ImageKnifeOption, index: number) => index.toString())
+          }, (opt: ImageKnifeOption, index: number) =>
+            this.isOnline() ? `${index}_${this.pageStates[index]}` : index.toString())
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

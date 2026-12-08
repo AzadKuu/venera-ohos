@@ -41,6 +41,8 @@ class NativeReaderOnline {
     required int chapter,
     required Map<String, String>? extra,
     History? history,
+    String readerMode = 'galleryLeftToRight',
+    bool limitImageWidth = true,
   }) async {
     if (!App.isOhos) {
       Log.warning("NativeReaderOnline", "not available on this platform");
@@ -103,6 +105,8 @@ class NativeReaderOnline {
         'chapters': chapters,
         'total': keys.length,
         'extra': extra,
+        'readerMode': readerMode,
+        'limitImageWidth': limitImageWidth,
       });
       Log.info("NativeReaderOnline", "open result: $result");
       return result ?? false;

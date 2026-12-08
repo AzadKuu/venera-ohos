@@ -246,6 +246,9 @@ abstract mixin class _ComicPageActions {
         return false;
       }
       final initialPage = (page ?? 1) > 0 ? (page ?? 1) - 1 : 0;
+      final readerMode =
+          appdata.settings['readerMode'] as String? ?? 'galleryLeftToRight';
+      final limitImageWidth = appdata.settings['limitImageWidth'] == true;
       return await NativeReaderOnline.openOnline(
         sourceKey: comic.sourceKey,
         cid: comic.id,
@@ -257,6 +260,8 @@ abstract mixin class _ComicPageActions {
         chapter: chapterEp,
         extra: null,
         history: history,
+        readerMode: readerMode,
+        limitImageWidth: limitImageWidth,
       );
     } catch (e) {
       Log.error("ComicPage", "native reader online failed, fallback: $e");

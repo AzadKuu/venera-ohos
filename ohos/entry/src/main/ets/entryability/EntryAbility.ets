@@ -1167,6 +1167,8 @@ export default class EntryAbility extends FlutterAbility {
       chapters: string[];
       total: number;
       extra: Record<string, string> | null;
+      readerMode: string;
+      limitImageWidth: boolean;
     }
 
     channel.setMethodCallHandler({
@@ -1179,7 +1181,9 @@ export default class EntryAbility extends FlutterAbility {
             const chapters = call.argument('chapters') as string[];
             const total = call.argument('total') as number;
             const extra = call.argument('extra') as Record<string, string>;
-            Log.i(TAG, `native_reader_online open: total=${total}, page=${initialPage}, chapter=${chapter}`);
+            const readerMode = call.argument('readerMode') as string;
+            const limitImageWidth = call.argument('limitImageWidth') as boolean;
+            Log.i(TAG, `native_reader_online open: total=${total}, page=${initialPage}, chapter=${chapter}, mode=${readerMode}`);
             if (total == null || total <= 0) {
               result.success(false);
               break;
@@ -1193,6 +1197,8 @@ export default class EntryAbility extends FlutterAbility {
                 chapters: chapters ?? [],
                 total: total,
                 extra: extra ?? null,
+                readerMode: readerMode ?? 'galleryLeftToRight',
+                limitImageWidth: limitImageWidth ?? true,
               };
               router.pushUrl({
                 url: 'pages/NativeReader',
