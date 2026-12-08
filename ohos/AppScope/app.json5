@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "azad.test.venera",
     "vendor": "example",
-    "versionCode": 1170200,
-    "versionName": "1.17.2",
+    "versionCode": 1170300,
+    "versionName": "1.17.3",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }
