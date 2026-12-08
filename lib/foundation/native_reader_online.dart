@@ -43,6 +43,8 @@ class NativeReaderOnline {
     History? history,
     String readerMode = 'galleryLeftToRight',
     bool limitImageWidth = true,
+    bool replace = false,
+    Future<void> Function(int chapter)? onChapterChange,
   }) async {
     if (!App.isOhos) {
       Log.warning("NativeReaderOnline", "not available on this platform");
@@ -90,8 +92,8 @@ class NativeReaderOnline {
           if (args is Map) {
             final chapter = args['chapter'];
             if (chapter is int) {
-              // PoC：在线章节切换暂不真正切章，只记录日志。
               Log.info("NativeReaderOnline", "chapter change: $chapter");
+              await onChapterChange?.call(chapter);
             }
           }
           return true;
@@ -107,6 +109,7 @@ class NativeReaderOnline {
         'extra': extra,
         'readerMode': readerMode,
         'limitImageWidth': limitImageWidth,
+        'replace': replace,
       });
       Log.info("NativeReaderOnline", "open result: $result");
       return result ?? false;

@@ -318,7 +318,10 @@ struct NativeReader {
   private jumpToChapter(targetEp: number): void {
     this.showChapterList = false;
     if (targetEp < 1 || targetEp > this.totalChapters) return;
-    if (targetEp === this.chapter) return;
+    if (targetEp === this.chapter) {
+      promptAction.showToast({ message: `已经在第${targetEp}话`, duration: 1500 });
+      return;
+    }
     if (this.chapterChangeLock) return;
     this.flushProgress();
     this.chapterChangeLock = true;
@@ -467,6 +470,7 @@ struct NativeReader {
         this.canNext = this.chapter < this.totalChapters;
         this.images = new Array(total).fill('');
         this.chapters = chapters;
+        Log.w(TAG, `chapters init: count=${this.chapters.length}, current=${this.chapter}, total=${this.totalChapters}, canPrev=${this.canPrev}, canNext=${this.canNext}`);
       } else {
         this.images = (params['images'] as string[]) ?? [];
         this.title = (params['title'] as string) ?? '';
@@ -1166,9 +1170,9 @@ struct NativeReader {
       .width('100%')
       .padding({ left: 16, right: 16, top: 12, bottom: 8 })
 
-      List({ space: 2 }) {
-        ForEach(this.chapters, (name: string, index: number) => {
-          ListItem() {
+      Scroll() {
+        Column() {
+          ForEach(this.chapters, (name: string, index: number) => {
             Text(name.length > 0 ? name : `第${index + 1}话`)
               .fontSize(15)
               .fontColor(index + 1 === this.chapter ? '#4FC3F7' : '#FFFFFF')
@@ -1177,11 +1181,12 @@ struct NativeReader {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
               .padding({ left: 16, right: 16, top: 11, bottom: 11 })
-          }
-          .onClick(() => {
-            this.jumpToChapter(index + 1);
-          })
-        }, (name: string, index: number) => `${index}_${name}`)
+              .onClick(() => {
+                this.jumpToChapter(index + 1);
+              })
+          }, (name: string, index: number) => `${index}_${name}`)
+        }
+        .width('100%')
       }
       .width('100%')
       .layoutWeight(1)
@@ -1189,7 +1194,7 @@ struct NativeReader {
       .edgeEffect(EdgeEffect.Spring)
     }
     .width('100%')
-    .height('62%')
+    .height(520)
     .backgroundColor('rgba(24,24,24,0.96)')
     .borderRadius({ topLeft: 16, topRight: 16 })
     .position({ x: 0, y: '100%' })

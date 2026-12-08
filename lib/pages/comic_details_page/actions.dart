@@ -239,30 +239,48 @@ abstract mixin class _ComicPageActions {
       if (comicSource.loadComicPages == null) {
         return false;
       }
-      final chapterEp = ep ?? 1;
-      final eid = chapters.ids.elementAt(chapterEp - 1);
-      final res = await comicSource.loadComicPages!(comic.id, eid);
-      if (res.error || res.data.isEmpty) {
-        return false;
-      }
-      final initialPage = (page ?? 1) > 0 ? (page ?? 1) - 1 : 0;
+      final totalChapters = chapters.length;
       final readerMode =
           appdata.settings['readerMode'] as String? ?? 'galleryLeftToRight';
       final limitImageWidth = appdata.settings['limitImageWidth'] == true;
-      return await NativeReaderOnline.openOnline(
-        sourceKey: comic.sourceKey,
-        cid: comic.id,
-        eid: eid,
-        name: comic.title,
-        imageKeys: res.data,
-        initialPage: initialPage,
-        chapters: chapters.titles.toList(),
-        chapter: chapterEp,
-        extra: null,
-        history: history,
-        readerMode: readerMode,
-        limitImageWidth: limitImageWidth,
-      );
+      final readerHistory = history;
+
+      Future<bool> openChapter(int targetEp, int targetPage,
+          {bool replace = false}) async {
+        final eid = chapters.ids.elementAt(targetEp - 1);
+        final res = await comicSource.loadComicPages!(comic.id, eid);
+        if (res.error || res.data.isEmpty) {
+          return false;
+        }
+        final initialPage = targetPage > 0 ? targetPage - 1 : 0;
+        // 切章后立刻把当前话/页写回，避免切章后马上退出导致进度停在旧话。
+        if (readerHistory != null) {
+          readerHistory.ep = targetEp;
+          readerHistory.page = initialPage + 1;
+          unawaited(HistoryManager().addHistoryAsync(readerHistory));
+        }
+        return await NativeReaderOnline.openOnline(
+          sourceKey: comic.sourceKey,
+          cid: comic.id,
+          eid: eid,
+          name: comic.title,
+          imageKeys: res.data,
+          initialPage: initialPage,
+          chapters: chapters.titles.toList(),
+          chapter: targetEp,
+          extra: null,
+          history: readerHistory,
+          readerMode: readerMode,
+          limitImageWidth: limitImageWidth,
+          replace: replace,
+          onChapterChange: (newEp) async {
+            if (newEp < 1 || newEp > totalChapters) return;
+            await openChapter(newEp, 1, replace: true);
+          },
+        );
+      }
+
+      return await openChapter(ep ?? 1, page ?? 1);
     } catch (e) {
       Log.error("ComicPage", "native reader online failed, fallback: $e");
       return false;

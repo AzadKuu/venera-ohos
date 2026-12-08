@@ -1077,6 +1077,7 @@ export default class EntryAbility extends FlutterAbility {
       enableAiSuperResolution: boolean;
       readerMode: string;
       limitImageWidth: boolean;
+      replace: boolean;
     }
 
     channel.setMethodCallHandler({
@@ -1111,6 +1112,7 @@ export default class EntryAbility extends FlutterAbility {
                 enableAiSuperResolution: enableAiSuperResolution ?? false,
                 readerMode: readerMode ?? 'galleryLeftToRight',
                 limitImageWidth: limitImageWidth ?? true,
+                replace: replace ?? false,
               };
               // 切章时 replaceUrl 替换当前 NativeReader 页面，避免路由栈无限增长
               // （否则每切一话 push 一层，返回键要一层层退回旧话）。
@@ -1169,6 +1171,7 @@ export default class EntryAbility extends FlutterAbility {
       extra: Record<string, string> | null;
       readerMode: string;
       limitImageWidth: boolean;
+      replace: boolean;
     }
 
     channel.setMethodCallHandler({
@@ -1183,6 +1186,7 @@ export default class EntryAbility extends FlutterAbility {
             const extra = call.argument('extra') as Record<string, string>;
             const readerMode = call.argument('readerMode') as string;
             const limitImageWidth = call.argument('limitImageWidth') as boolean;
+            const replace = call.argument('replace') as boolean;
             Log.i(TAG, `native_reader_online open: total=${total}, page=${initialPage}, chapter=${chapter}, mode=${readerMode}`);
             if (total == null || total <= 0) {
               result.success(false);
@@ -1199,11 +1203,20 @@ export default class EntryAbility extends FlutterAbility {
                 extra: extra ?? null,
                 readerMode: readerMode ?? 'galleryLeftToRight',
                 limitImageWidth: limitImageWidth ?? true,
+                replace: replace ?? false,
               };
-              router.pushUrl({
-                url: 'pages/NativeReader',
-                params: params
-              });
+              // 切章时用 replaceUrl 替换当前阅读器页，避免路由栈无限增长。
+              if (params.replace) {
+                router.replaceUrl({
+                  url: 'pages/NativeReader',
+                  params: params
+                });
+              } else {
+                router.pushUrl({
+                  url: 'pages/NativeReader',
+                  params: params
+                });
+              }
               result.success(true);
             } catch (e) {
               Log.e(TAG, "native_reader_online open failed: " + JSON.stringify(e));
