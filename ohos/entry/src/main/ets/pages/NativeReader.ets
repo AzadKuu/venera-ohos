@@ -55,7 +55,12 @@ struct NativeReader {
   private superResolvedMaps: Map<number, image.PixelMap> = new Map();
   private superResolvedPages: Set<number> = new Set();
   private winInstance: window.Window | null = null;
-  private pageHeights: number[] = [];
+  @State pageHeights: number[] = [];
+  // 锚点补偿：视口顶部所在页（anchorIndex）+ 相对该页顶部的偏移（anchorOffset，vp）。
+  // 某页高度被修正后，用它们重算滚动位置，保证阅读位置不跳。
+  private anchorIndex: number = 0;
+  private anchorOffset: number = 0;
+  private anchorCompensationPending: boolean = false;
   // 进度回传防抖：翻页后延迟上报，最后一页 / 退出时立即 flush。
   private progressTimer: number = -1;
   private pendingPage: number = -1;
@@ -88,28 +93,115 @@ struct NativeReader {
     return this.currentIndex + 1;
   }
 
+  // 占位高度：当前渲染宽度 × 1.4（A4 比例）与视口高度取较大值，保证占位可见且可滚动。
+  private getPlaceholderHeight(): number {
+    const renderWidth = this.getContinuousRenderWidth();
+    const byRatio = renderWidth > 0 ? renderWidth * 1.4 : 0;
+    const viewport = this.windowHeightVp > 0 ? this.windowHeightVp : 0;
+    const h = Math.max(byRatio, viewport);
+    return h > 0 ? h : 800;
+  }
+
+  // 某页用于滚动定位/渲染的有效高度：已测量用真实值，否则退回占位高度（不塌陷）。
+  private effectivePageHeight(index: number): number {
+    if (index >= 0 && index < this.pageHeights.length) {
+      const h = this.pageHeights[index];
+      if (h > 0) return h;
+    }
+    return this.getPlaceholderHeight();
+  }
+
+  // 更新锚点：视口顶部落在哪一页、相对该页顶部的偏移。
+  private updateAnchor(yOffset: number): void {
+    const y = Math.max(0, yOffset);
+    if (this.pageHeights.length <= 0) return;
+    let top = 0;
+    for (let i = 0; i < this.pageHeights.length; i++) {
+      const h = this.effectivePageHeight(i);
+      if (y < top + h || i === this.pageHeights.length - 1) {
+        this.anchorIndex = i;
+        this.anchorOffset = y - top;
+        return;
+      }
+      top += h;
+    }
+  }
+
+  // 写入某一页的真实高度并触发 UI 刷新；若该页在当前锚点之前（含），需要补偿滚动位置。
+  private setPageHeight(index: number, height: number): void {
+    if (index < 0 || index >= this.pageHeights.length) return;
+    const old = this.pageHeights[index];
+    if (Math.abs(old - height) < 0.5) return;
+    const next = this.pageHeights.slice();
+    next[index] = height;
+    this.pageHeights = next;
+    if (index <= this.anchorIndex) {
+      this.scheduleAnchorCompensation();
+    }
+  }
+
+  // 同一帧内多页修正只滚动一次：合并到下一个宏任务统一处理，避免抖动。
+  private scheduleAnchorCompensation(): void {
+    if (this.anchorCompensationPending) return;
+    this.anchorCompensationPending = true;
+    setTimeout(() => {
+      this.anchorCompensationPending = false;
+      this.applyAnchorCompensation();
+    }, 0);
+  }
+
+  // 按锚点重算绝对滚动位置并立刻（无动画）滚动。
+  private applyAnchorCompensation(): void {
+    const y = this.computeAnchorY();
+    this.scroller.scrollTo({ xOffset: 0, yOffset: y, animation: false });
+  }
+
+  // newY = sum(pageHeights[0..anchorIndex-1]) + anchorOffset
+  private computeAnchorY(): number {
+    let y = 0;
+    const count = Math.min(this.anchorIndex, this.pageHeights.length);
+    for (let i = 0; i < count; i++) {
+      y += this.effectivePageHeight(i);
+    }
+    return y + this.anchorOffset;
+  }
+
+  // 定位当前页后：超分预加载、在线邻页 ±1 预取、滚动方向 +2 预取、回传进度。
+  private applyCurrentPage(index: number): void {
+    if (this.currentIndex !== index) {
+      this.currentIndex = index;
+    }
+    this.preloadSuperResolve(index);
+    if (this.isOnline()) {
+      this.requestOnlineNeighbors(index);
+      this.prefetchOnlineAhead(index);
+    }
+    this.reportProgress();
+  }
+
+  // 滚动方向预取：当前页 +2，总数不超过 4 个并发。
+  private prefetchOnlineAhead(index: number): void {
+    if (!this.isOnline()) return;
+    if (this.onlineLoading.size >= 4) return;
+    this.loadOnlineImage(index + 2);
+  }
+
   // 垂直连续模式：根据滚动偏移量累计各页高度，定位当前显示页。
   private updateCurrentPageByScroll(yOffset: number) {
     if (yOffset < 0) return;
     let accumulated = 0;
     for (let i = 0; i < this.pageHeights.length; i++) {
-      const h = this.pageHeights[i];
-      if (!h || h <= 0) return; // 高度尚未测量完成，等待 onAreaChange 回调
-      accumulated += h;
+      accumulated += this.effectivePageHeight(i);
       // 当前页中点落在 [accumulated - h, accumulated) 区间内即视为当前页
       const centerY = yOffset + this.windowHeightVp / 2;
       if (centerY < accumulated) {
-        this.currentIndex = i;
-        this.preloadSuperResolve(i);
-        this.reportProgress();
+        this.applyCurrentPage(i);
         return;
       }
     }
     // 滚到底部时定位到最后一页
     if (this.pageHeights.length > 0) {
-      this.currentIndex = this.pageHeights.length - 1;
-      this.preloadSuperResolve(this.currentIndex);
-      this.reportProgress();
+      this.applyCurrentPage(this.pageHeights.length - 1);
     }
   }
 
@@ -446,9 +538,27 @@ struct NativeReader {
       }
       this.pageOptions[index].loadSrc = path;
       this.setOnlinePageState(index, 1);
+      this.correctPageHeightFromImage(index, path);
     } catch (e) {
       Log.e(TAG, `saveOnlineImage fail index=${index}, bytes=${bytes.byteLength}: ${JSON.stringify(e)}`);
       this.setOnlinePageState(index, 2);
+    }
+  }
+
+  // 图片落盘后解码取真实宽高，修正该页高度（垂直连续模式）；解码失败保留占位高度 + 错误占位。
+  private async correctPageHeightFromImage(index: number, path: string): Promise<void> {
+    if (this.readerMode !== 'continuousTopToBottom') return;
+    try {
+      const source = image.createImageSource(path);
+      const info = await source.getImageInfo();
+      const renderWidth = this.getContinuousRenderWidth();
+      if (info.size.width > 0 && info.size.height > 0 && renderWidth > 0) {
+        const realHeight = renderWidth * info.size.height / info.size.width;
+        this.setPageHeight(index, realHeight);
+      }
+      source.release();
+    } catch (e) {
+      Log.e(TAG, `correctPageHeightFromImage fail index=${index}: ${JSON.stringify(e)}`);
     }
   }
 
@@ -462,7 +572,9 @@ struct NativeReader {
   // 预计算每页在垂直连续模式下的实际高度（vp），用于滚动时定位当前页。
   private async computePageHeights() {
     if (this.isOnline()) {
-      this.pageHeights = [];
+      // 在线模式：先用稳定占位高度初始化，图片解码后再修正为真实高度（见 correctPageHeightFromImage）。
+      const placeholder = this.getPlaceholderHeight();
+      this.pageHeights = new Array(this.images.length).fill(placeholder);
       return;
     }
     this.pageHeights = new Array(this.images.length).fill(0);
@@ -679,6 +791,41 @@ struct NativeReader {
   }
 
   @Builder
+  VerticalPageBody(index: number) {
+    if (this.isPageLoaded(index)) {
+      ImageKnifeView({ imageKnifeOption: this.pageOptions[index], adaptable: true })
+        .width('100%')
+        .backgroundColor('#000000')
+    } else if (this.isPageError(index)) {
+      this.OnlineError(index)
+    } else {
+      this.OnlineLoading()
+    }
+  }
+
+  @Builder
+  VerticalContinuousPage(index: number) {
+    if (this.isOnline()) {
+      Stack() {
+        this.VerticalPageBody(index)
+      }
+      .width(this.getLimitedImageWidth())
+      .height(this.effectivePageHeight(index))
+      .onClick(() => {
+        this.showUI = !this.showUI;
+      })
+    } else {
+      Stack() {
+        this.VerticalPageBody(index)
+      }
+      .width(this.getLimitedImageWidth())
+      .onClick(() => {
+        this.showUI = !this.showUI;
+      })
+    }
+  }
+
+  @Builder
   GalleryMode() {
     Swiper(this.swiperController) {
       ForEach(this.pageOptions, (opt: ImageKnifeOption, index: number) => {
@@ -740,21 +887,7 @@ struct NativeReader {
       Scroll(this.scroller) {
         Column() {
           ForEach(this.pageOptions, (opt: ImageKnifeOption, index: number) => {
-            Stack() {
-              if (this.isPageLoaded(index)) {
-                ImageKnifeView({ imageKnifeOption: opt, adaptable: true })
-                  .width('100%')
-                  .backgroundColor('#000000')
-              } else if (this.isPageError(index)) {
-                this.OnlineError(index)
-              } else {
-                this.OnlineLoading()
-              }
-            }
-            .width(this.getLimitedImageWidth())
-            .onClick(() => {
-              this.showUI = !this.showUI;
-            })
+            this.VerticalContinuousPage(index)
           }, (opt: ImageKnifeOption, index: number) => index.toString())
         }
         .width('100%')
@@ -780,10 +913,14 @@ struct NativeReader {
       // 直接拿去和累计页高比较会让 currentIndex 永远停在第一页（历史进度也就写不出去），
       // 因此统一用 Scroller.currentOffset() 的绝对偏移来定位当前页。
       .onScroll((xOffset: number, yOffset: number) => {
-        this.updateCurrentPageByScroll(this.scroller.currentOffset().yOffset);
+        const absY = this.scroller.currentOffset().yOffset;
+        this.updateAnchor(absY);
+        this.updateCurrentPageByScroll(absY);
       })
       .onDidScroll((xOffset: number, yOffset: number, scrollState: ScrollState) => {
-        this.updateCurrentPageByScroll(this.scroller.currentOffset().yOffset);
+        const absY = this.scroller.currentOffset().yOffset;
+        this.updateAnchor(absY);
+        this.updateCurrentPageByScroll(absY);
       })
     } else {
       List({ scroller: this.scroller }) {
