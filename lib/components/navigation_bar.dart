@@ -324,7 +324,7 @@ class NaviPaneState extends State<NaviPane>
             return false;
           },
           child: Navigator(
-            observers: [widget.observer],
+            observers: [widget.observer, App.mainRouteObserver],
             key: widget.navigatorKey,
             onGenerateRoute: (settings) => AppPageRoute(
               preventRebuild: false,

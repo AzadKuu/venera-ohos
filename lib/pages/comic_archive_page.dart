@@ -82,29 +82,33 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
     if (files.isEmpty) {
       return Center(child: Text("No archive files".tl));
     }
-    return ListView.builder(
-      itemCount: files.length,
-      itemBuilder: (context, index) {
-        final file = files[index];
-        return CheckboxListTile(
-          value: selected.contains(file),
-          onChanged: isWorking
-              ? null
-              : (value) {
-                  setState(() {
-                    if (value == true) {
-                      selected.add(file);
-                    } else {
-                      selected.remove(file);
-                    }
-                  });
-                },
-          title: Text(file.name),
-          subtitle: Text(
-            '${bytesToReadableString(file.size)} · ${_formatTime(file.modified)}',
-          ),
-        );
-      },
+    return RefreshIndicator(
+      onRefresh: refresh,
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        itemCount: files.length,
+        itemBuilder: (context, index) {
+          final file = files[index];
+          return CheckboxListTile(
+            value: selected.contains(file),
+            onChanged: isWorking
+                ? null
+                : (value) {
+                    setState(() {
+                      if (value == true) {
+                        selected.add(file);
+                      } else {
+                        selected.remove(file);
+                      }
+                    });
+                  },
+            title: Text(file.name),
+            subtitle: Text(
+              '${bytesToReadableString(file.size)} · ${_formatTime(file.modified)}',
+            ),
+          );
+        },
+      ),
     );
   }
 

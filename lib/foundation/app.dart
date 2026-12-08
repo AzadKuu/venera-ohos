@@ -74,6 +74,11 @@ class _App {
 
   GlobalKey<NavigatorState>? mainNavigatorKey;
 
+  /// Observes the main pane navigator so widgets can react when a route is
+  /// pushed above them and later popped (e.g. returning from Settings).
+  final RouteObserver<PageRoute<dynamic>> mainRouteObserver =
+      RouteObserver<PageRoute<dynamic>>();
+
   BuildContext get rootContext => rootNavigatorKey.currentContext!;
 
   final Appdata data = appdata;

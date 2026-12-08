@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/res.dart';
 import 'package:venera/foundation/appdata.dart';
@@ -24,6 +25,10 @@ class BackupConfig {
   final String user;
   final String pass;
   final String remotePath;
+
+  /// Bumped whenever the persisted backup config changes, so listeners can
+  /// reload without restarting the app.
+  static final ValueNotifier<int> version = ValueNotifier<int>(0);
 
   bool get isValid => url.trim().isNotEmpty;
 
@@ -58,6 +63,7 @@ class BackupConfig {
       ];
     }
     appdata.settings['backupWebdavPath'] = config.remotePath;
+    version.value++;
     await appdata.saveData(false);
   }
 
@@ -213,6 +219,43 @@ class BackupResult {
   final List<String> errors;
 }
 
+/// Extract a human-readable message from a WebDAV error, preferring the
+/// useful parts of a [DioException] (message / error) over the generic
+/// `DioException [unknown]: null` representation.
+String _describeBackupError(Object error) {
+  if (error is DioException) {
+    final message = error.message;
+    final cause = error.error;
+    final type = switch (error.type) {
+      DioExceptionType.connectionTimeout => 'Connection timed out',
+      DioExceptionType.sendTimeout => 'Send timed out',
+      DioExceptionType.receiveTimeout => 'Receive timed out',
+      DioExceptionType.connectionError => 'Connection error',
+      DioExceptionType.badCertificate => 'Bad certificate',
+      DioExceptionType.badResponse =>
+        'HTTP ${error.response?.statusCode ?? 'error'}',
+      DioExceptionType.cancel => 'Request cancelled',
+      DioExceptionType.transformTimeout => 'Transform timed out',
+      DioExceptionType.unknown => null,
+    };
+    final parts = <String>[];
+    if (message != null && message.isNotEmpty) {
+      parts.add(message);
+    }
+    final causeText = cause?.toString();
+    if (causeText != null && causeText.isNotEmpty && causeText != message) {
+      parts.add(causeText);
+    }
+    if (parts.isEmpty && type != null) {
+      parts.add(type);
+    }
+    if (parts.isNotEmpty) {
+      return parts.join(': ');
+    }
+  }
+  return error.toString();
+}
+
 /// Manager for WebDAV comic archive backup and restore operations.
 class ComicBackupManager {
   const ComicBackupManager._();
@@ -240,7 +283,7 @@ class ComicBackupManager {
       await ops.test(config);
       return const Res(true);
     } catch (e) {
-      return Res.error(e.toString());
+      return Res.error(_describeBackupError(e));
     }
   }
 
@@ -258,7 +301,7 @@ class ComicBackupManager {
             ..sort((a, b) => b.modified.compareTo(a.modified));
       return Res(cbzFiles);
     } catch (e) {
-      return Res.error(e.toString());
+      return Res.error(_describeBackupError(e));
     }
   }
 
@@ -414,7 +457,7 @@ class ComicBackupManager {
       await ops.deleteFile(config, config.remoteFilePath(file.name));
       return const Res(true);
     } catch (e) {
-      return Res.error(e.toString());
+      return Res.error(_describeBackupError(e));
     }
   }
 

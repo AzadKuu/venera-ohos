@@ -487,21 +487,80 @@ class _ComicArchiveWidget extends StatefulWidget {
   State<_ComicArchiveWidget> createState() => _ComicArchiveWidgetState();
 }
 
-class _ComicArchiveWidgetState extends State<_ComicArchiveWidget> {
+class _ComicArchiveWidgetState extends State<_ComicArchiveWidget>
+    with WidgetsBindingObserver, RouteAware {
   List<BackupFile>? files;
   String? error;
+  bool loading = false;
+  ModalRoute<dynamic>? _route;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    BackupConfig.version.addListener(_onConfigChanged);
+    load();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != _route) {
+      if (_route != null) {
+        App.mainRouteObserver.unsubscribe(this);
+      }
+      _route = route;
+      if (route is PageRoute<dynamic>) {
+        App.mainRouteObserver.subscribe(this, route);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    App.mainRouteObserver.unsubscribe(this);
+    WidgetsBinding.instance.removeObserver(this);
+    BackupConfig.version.removeListener(_onConfigChanged);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.resumed) {
+      load();
+    }
+  }
+
+  @override
+  void didPopNext() {
+    load();
+  }
+
+  void _onConfigChanged() {
     load();
   }
 
   Future<void> load() async {
-    if (!BackupConfig.fromSettings().isValid) return;
+    if (!BackupConfig.fromSettings().isValid) {
+      if (!mounted) return;
+      setState(() {
+        files = null;
+        error = null;
+        loading = false;
+      });
+      return;
+    }
+    if (!loading) {
+      setState(() {
+        loading = true;
+      });
+    }
     final result = await ComicBackupManager.listBackups();
     if (!mounted) return;
     setState(() {
+      loading = false;
       if (result.success) {
         files = result.data;
         error = null;
@@ -545,9 +604,19 @@ class _ComicArchiveWidgetState extends State<_ComicArchiveWidget> {
                           ? ''
                           : '\n${"Latest".tl}: ${_formatTime(newest)}'),
           ),
-          trailing: const Icon(Icons.chevron_right),
+          trailing: loading
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Icon(error != null ? Icons.refresh : Icons.chevron_right),
           onTap: () {
-            context.to(() => const ComicArchivePage()).then((_) => load());
+            if (error != null) {
+              load();
+              return;
+            }
+            context.to(() => const ComicArchivePage());
           },
         ),
       ),
