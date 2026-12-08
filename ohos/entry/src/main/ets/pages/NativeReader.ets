@@ -8,6 +8,7 @@ import router from '@ohos.router';
 import display from '@ohos.display';
 import window from '@ohos.window';
 import common from '@ohos.app.ability.common';
+import fs from '@ohos.file.fs';
 import inputConsumer from '@ohos.multimodalInput.inputConsumer';
 import { KeyCode } from '@ohos.multimodalInput.keyCode';
 import { KeyEvent as InputKeyEvent } from '@ohos.multimodalInput.keyEvent';
@@ -29,6 +30,8 @@ struct NativeReader {
   @State zoomScale: number = 1.0;
   // 画廊模式双击缩放的目标页索引（-1 表示未缩放），只对当前页生效，翻页时复位。
   @State galleryZoomedPage: number = -1;
+  // 在线模式每页状态：0=加载中 1=已加载 2=失败。数组整体替换以触发刷新。
+  @State pageStates: number[] = [];
 
   private images: string[] = [];
   private title: string = '';
@@ -36,6 +39,11 @@ struct NativeReader {
   private totalChapters: number = 1;
   private canPrev: boolean = false;
   private canNext: boolean = false;
+  // 阅读器来源：'local' 本地漫画，'online' 在线漫画（Dart 取字节 + ArkTS 渲染）。
+  private sourceType: string = 'local';
+  // 在线模式图片落盘目录与进行中的请求集合。
+  private onlineCacheDir: string = '';
+  private onlineLoading: Set<number> = new Set();
   // 切章防抖锁：末页连续点击/滚动会触发多次 requestChapterChange，
   // 加锁避免 Dart 侧并发加载、多次 replaceUrl 竞态。
   private chapterChangeLock: boolean = false;
@@ -67,6 +75,10 @@ struct NativeReader {
   private isRightToLeft(): boolean {
     return this.readerMode === 'galleryRightToLeft' ||
       this.readerMode === 'continuousRightToLeft';
+  }
+
+  private isOnline(): boolean {
+    return this.sourceType === 'online';
   }
 
   private displayPage(): number {
@@ -129,7 +141,11 @@ struct NativeReader {
       this.progressTimer = -1;
     }
     if (this.pendingPage <= 0) return;
-    EntryAbility.reportReaderProgress(this.pendingPage, this.images.length);
+    if (this.isOnline()) {
+      EntryAbility.reportOnlineProgress(this.pendingPage, this.images.length, this.chapter);
+    } else {
+      EntryAbility.reportReaderProgress(this.pendingPage, this.images.length);
+    }
     this.pendingPage = -1;
   }
 
@@ -191,7 +207,11 @@ struct NativeReader {
       return;
     }
     this.chapterChangeLock = true;
-    EntryAbility.reportChapterChange(delta);
+    if (this.isOnline()) {
+      EntryAbility.reportOnlineChapterChange(this.chapter + delta);
+    } else {
+      EntryAbility.reportChapterChange(delta);
+    }
     // 若 Dart 侧加载失败未 replace 页面，1s 后解锁允许重试。
     setTimeout(() => {
       this.chapterChangeLock = false;
@@ -280,15 +300,26 @@ struct NativeReader {
   aboutToAppear() {
     const params = router.getParams() as Record<string, Object>;
     if (params) {
-      this.images = (params['images'] as string[]) ?? [];
-      this.title = (params['title'] as string) ?? '';
+      this.sourceType = (params['sourceType'] as string) ?? 'local';
       this.chapter = (params['chapter'] as number) ?? 1;
-      this.totalChapters = (params['totalChapters'] as number) ?? 1;
-      this.canPrev = (params['canPrev'] as boolean) ?? false;
-      this.canNext = (params['canNext'] as boolean) ?? false;
-      this.enableAiSuperResolution = (params['enableAiSuperResolution'] as boolean) ?? false;
       this.readerMode = (params['readerMode'] as string) ?? 'galleryLeftToRight';
       this.limitImageWidth = (params['limitImageWidth'] as boolean) ?? true;
+      this.enableAiSuperResolution = (params['enableAiSuperResolution'] as boolean) ?? false;
+      if (this.isOnline()) {
+        const total = (params['total'] as number) ?? 0;
+        const chapters = (params['chapters'] as string[]) ?? [];
+        this.title = (params['name'] as string) ?? '';
+        this.totalChapters = chapters.length;
+        this.canPrev = this.chapter > 1;
+        this.canNext = this.chapter < this.totalChapters;
+        this.images = new Array(total).fill('');
+      } else {
+        this.images = (params['images'] as string[]) ?? [];
+        this.title = (params['title'] as string) ?? '';
+        this.totalChapters = (params['totalChapters'] as number) ?? 1;
+        this.canPrev = (params['canPrev'] as boolean) ?? false;
+        this.canNext = (params['canNext'] as boolean) ?? false;
+      }
       let initialPage = (params['initialPage'] as number) ?? 0;
       if (this.isRightToLeft()) {
         this.images = this.images.reverse();
@@ -296,22 +327,125 @@ struct NativeReader {
       }
       this.currentIndex = Math.max(0, Math.min(initialPage, this.images.length - 1));
     }
-    Log.i(TAG, `aboutToAppear: ${this.images.length} images, page=${this.currentIndex}, mode=${this.readerMode}`);
+    Log.i(TAG, `aboutToAppear: ${this.images.length} images, page=${this.currentIndex}, mode=${this.readerMode}, sourceType=${this.sourceType}`);
 
-    this.pageOptions = this.images.map((path: string) => {
-      const opt = new ImageKnifeOption();
-      opt.loadSrc = this.normalizePath(path);
-      opt.objectFit = ImageFit.Contain;
-      return opt;
-    });
+    if (this.isOnline()) {
+      this.initOnlineCacheDir();
+      this.pageOptions = this.images.map((path: string) => {
+        const opt = new ImageKnifeOption();
+        opt.loadSrc = '';
+        opt.objectFit = ImageFit.Contain;
+        return opt;
+      });
+      this.pageStates = new Array(this.images.length).fill(0);
+    } else {
+      this.pageOptions = this.images.map((path: string) => {
+        const opt = new ImageKnifeOption();
+        opt.loadSrc = this.normalizePath(path);
+        opt.objectFit = ImageFit.Contain;
+        return opt;
+      });
+    }
 
     this.preloadSuperResolve(this.currentIndex);
+    this.requestOnlineNeighbors(this.currentIndex);
     this.loadWindowSize();
     this.startVolumeListen();
   }
 
+  // 初始化在线模式图片落盘目录（cacheDir/venera_online）。
+  private initOnlineCacheDir(): void {
+    try {
+      const context = getContext(this) as common.UIAbilityContext;
+      this.onlineCacheDir = context.cacheDir + '/venera_online';
+      fs.accessSync(this.onlineCacheDir);
+    } catch (e) {
+      try {
+        fs.mkdirSync(this.onlineCacheDir);
+      } catch (e2) {
+        Log.e(TAG, "mkdir online cache dir failed: " + JSON.stringify(e2));
+      }
+    }
+  }
+
+  // 把展示索引映射回原始 imageKeys 索引（RTL 下 images 已反转）。
+  private originalIndex(displayIndex: number): number {
+    if (this.isRightToLeft()) {
+      return this.images.length - 1 - displayIndex;
+    }
+    return displayIndex;
+  }
+
+  // 请求当前页 ±1 的在线图片。
+  private requestOnlineNeighbors(index: number): void {
+    if (!this.isOnline()) return;
+    this.loadOnlineImage(index);
+    this.loadOnlineImage(index - 1);
+    this.loadOnlineImage(index + 1);
+  }
+
+  private isPageLoaded(index: number): boolean {
+    return !this.isOnline() || this.pageStates[index] === 1;
+  }
+
+  private isPageError(index: number): boolean {
+    return this.isOnline() && this.pageStates[index] === 2;
+  }
+
+  private setOnlinePageState(index: number, state: number): void {
+    if (!this.isOnline()) return;
+    if (index < 0 || index >= this.pageStates.length) return;
+    const next = this.pageStates.slice();
+    next[index] = state;
+    this.pageStates = next;
+  }
+
+  // 加载单张在线图片：getImage -> 落盘 -> 更新 ImageKnifeOption。
+  private loadOnlineImage(index: number): void {
+    if (!this.isOnline()) return;
+    if (index < 0 || index >= this.pageStates.length) return;
+    if (this.pageStates[index] === 1) return;
+    if (this.onlineLoading.has(index)) return;
+    this.onlineLoading.add(index);
+    this.setOnlinePageState(index, 0);
+    const originalIdx = this.originalIndex(index);
+    EntryAbility.requestOnlineImage(originalIdx, this.chapter, (bytes: Uint8Array) => {
+      this.onlineLoading.delete(index);
+      this.saveOnlineImage(index, bytes);
+    }, () => {
+      this.onlineLoading.delete(index);
+      this.setOnlinePageState(index, 2);
+    });
+  }
+
+  // 把图片字节写到 cacheDir/venera_online/<index>.img，再交给 ImageKnife 加载。
+  private saveOnlineImage(index: number, bytes: Uint8Array): void {
+    try {
+      const path = this.onlineCacheDir + '/' + index + '.img';
+      const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      fs.writeSync(file.fd, bytes.buffer);
+      fs.closeSync(file);
+      this.pageOptions[index].loadSrc = path;
+      this.setOnlinePageState(index, 1);
+    } catch (e) {
+      Log.e(TAG, `saveOnlineImage fail index=${index}: ${JSON.stringify(e)}`);
+      this.setOnlinePageState(index, 2);
+    }
+  }
+
+  // 失败占位点击重试。
+  private retryOnlineImage(index: number): void {
+    if (!this.isOnline()) return;
+    this.setOnlinePageState(index, 0);
+    this.loadOnlineImage(index);
+  }
+
   // 预计算每页在垂直连续模式下的实际高度（vp），用于滚动时定位当前页。
   private async computePageHeights() {
+    if (this.isOnline()) {
+      this.pageHeights = [];
+      return;
+    }
     this.pageHeights = new Array(this.images.length).fill(0);
     const renderWidth = this.getContinuousRenderWidth();
     for (let i = 0; i < this.images.length; i++) {
@@ -409,6 +543,7 @@ struct NativeReader {
   }
 
   private async trySuperResolve(pageIndex: number) {
+    if (this.isOnline()) return;
     if (!this.enableAiSuperResolution) return;
     if (this.superResolvedPages.has(pageIndex)) return;
     if (pageIndex < 0 || pageIndex >= this.images.length) return;
@@ -490,14 +625,55 @@ struct NativeReader {
   }
 
   @Builder
+  OnlineLoading() {
+    Column() {
+      Text('加载中…')
+        .fontSize(14)
+        .fontColor('#AAAAAA')
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  OnlineError(index: number) {
+    Column({ space: 12 }) {
+      Text('图片加载失败')
+        .fontSize(14)
+        .fontColor('#CCCCCC')
+      Text('点击重试')
+        .fontSize(13)
+        .fontColor('#FFFFFF')
+        .padding({ left: 20, right: 20, top: 8, bottom: 8 })
+        .backgroundColor('#333333')
+        .borderRadius(16)
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .onClick(() => {
+      this.retryOnlineImage(index);
+    })
+  }
+
+  @Builder
   GalleryMode() {
     Swiper(this.swiperController) {
       ForEach(this.pageOptions, (opt: ImageKnifeOption, index: number) => {
         Stack() {
-          ImageKnifeComponent({ imageKnifeOption: opt })
-            .width('100%')
-            .height('100%')
-            .scale({ x: this.galleryScale(index), y: this.galleryScale(index) })
+          if (this.isPageLoaded(index)) {
+            ImageKnifeComponent({ imageKnifeOption: opt })
+              .width('100%')
+              .height('100%')
+              .scale({ x: this.galleryScale(index), y: this.galleryScale(index) })
+          } else if (this.isPageError(index)) {
+            this.OnlineError(index)
+          } else {
+            this.OnlineLoading()
+          }
         }
         .width('100%')
         .height('100%')
@@ -524,12 +700,13 @@ struct NativeReader {
     .indicator(false)
     .loop(false)
     .duration(250)
-    .cachedCount(2)
+    .cachedCount(this.isOnline() ? 1 : 2)
     .vertical(this.isVertical())
     .onChange((index: number) => {
       this.currentIndex = index;
       this.galleryZoomedPage = -1;
       this.preloadSuperResolve(index);
+      this.requestOnlineNeighbors(index);
       this.reportProgress();
     })
     .width('100%')
@@ -545,9 +722,15 @@ struct NativeReader {
         Column() {
           ForEach(this.pageOptions, (opt: ImageKnifeOption, index: number) => {
             Stack() {
-              ImageKnifeView({ imageKnifeOption: opt, adaptable: true })
-                .width('100%')
-                .backgroundColor('#000000')
+              if (this.isPageLoaded(index)) {
+                ImageKnifeView({ imageKnifeOption: opt, adaptable: true })
+                  .width('100%')
+                  .backgroundColor('#000000')
+              } else if (this.isPageError(index)) {
+                this.OnlineError(index)
+              } else {
+                this.OnlineLoading()
+              }
             }
             .width(this.getLimitedImageWidth())
             .onClick(() => {
@@ -587,23 +770,30 @@ struct NativeReader {
       List({ scroller: this.scroller }) {
         ForEach(this.pageOptions, (opt: ImageKnifeOption, index: number) => {
           ListItem() {
-            ImageKnifeComponent({ imageKnifeOption: opt })
-              .width('100%')
-              .backgroundColor('#000000')
-              .onClick(() => {
-                this.showUI = !this.showUI;
-              })
+            if (this.isPageLoaded(index)) {
+              ImageKnifeComponent({ imageKnifeOption: opt })
+                .width('100%')
+                .backgroundColor('#000000')
+                .onClick(() => {
+                  this.showUI = !this.showUI;
+                })
+            } else if (this.isPageError(index)) {
+              this.OnlineError(index)
+            } else {
+              this.OnlineLoading()
+            }
           }
         }, (opt: ImageKnifeOption, index: number) => index.toString())
       }
       .width('100%')
       .height('100%')
-      .cachedCount(2)
+      .cachedCount(this.isOnline() ? 1 : 2)
       .scrollBar(BarState.Off)
       .listDirection(Axis.Horizontal)
       .onScrollIndex((start: number, end: number, center: number) => {
         this.currentIndex = center;
         this.preloadSuperResolve(center);
+        this.requestOnlineNeighbors(center);
         this.reportProgress();
       })
     }

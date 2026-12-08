@@ -44,6 +44,7 @@ export default class EntryAbility extends FlutterAbility {
     this.registerSmartGrip(flutterEngine)
     this.registerVolume(flutterEngine)
     this.registerNativeReader(flutterEngine)
+    this.registerNativeReaderOnline(flutterEngine)
   }
 
   /**
@@ -99,6 +100,13 @@ export default class EntryAbility extends FlutterAbility {
    * 因此注册后把 channel 保存在这里，页面通过静态方法 reportReaderProgress 使用。
    */
   private static nativeReaderChannel: MethodChannel | null = null;
+
+  /**
+   * venera/native_reader_online channel 实例。在线漫画原生阅读器页面需要反向调用
+   * getImage 拉取图片字节、onProgress 回传进度、onChapterChange 回传切章，
+   * 因此注册后保存引用，页面通过静态方法使用。
+   */
+  private static nativeReaderOnlineChannel: MethodChannel | null = null;
 
   /**
    * 实现 path_provider 插件的 method channel（plugins.flutter.io/path_provider）。
@@ -1131,6 +1139,162 @@ export default class EntryAbility extends FlutterAbility {
       }
     });
     Log.i(TAG, "venera/native_reader channel registered");
+  }
+
+  /**
+   * 注册 venera/native_reader_online channel，实现在线漫画的原生阅读器。
+   *
+   * 架构：Dart 取字节 + ArkTS 渲染。Flutter 侧把当前章节的 imageKeys 留在 Dart，
+   * 只把 name / total（页数）/ chapter / chapters / initialPage 传给鸿蒙侧打开
+   * NativeReader 页面（sourceType='online'）。页面按需通过 getImage 反向调用
+   * Dart 拉取单张图片字节，落盘后交给 ImageKnife 以本地文件加载。
+   *
+   * 方法（ArkTS -> Dart）：
+   * - getImage：{ index, chapter } -> Uint8Array 图片字节
+   * - onProgress：{ page, total, chapter } 回传翻页进度
+   * - onChapterChange：{ chapter } 回传切章（PoC 阶段 Dart 侧只记日志）
+   */
+  private registerNativeReaderOnline(flutterEngine: FlutterEngine): void {
+    const messenger = flutterEngine.dartExecutor.getBinaryMessenger();
+    const channel = new MethodChannel(messenger, 'venera/native_reader_online');
+    EntryAbility.nativeReaderOnlineChannel = channel;
+
+    interface NativeReaderOnlineParams {
+      sourceType: string;
+      name: string;
+      initialPage: number;
+      chapter: number;
+      chapters: string[];
+      total: number;
+      extra: Record<string, string> | null;
+    }
+
+    channel.setMethodCallHandler({
+      onMethodCall(call: MethodCall, result: MethodResult) {
+        switch (call.method) {
+          case 'open': {
+            const name = call.argument('name') as string;
+            const initialPage = call.argument('initialPage') as number;
+            const chapter = call.argument('chapter') as number;
+            const chapters = call.argument('chapters') as string[];
+            const total = call.argument('total') as number;
+            const extra = call.argument('extra') as Record<string, string>;
+            Log.i(TAG, `native_reader_online open: total=${total}, page=${initialPage}, chapter=${chapter}`);
+            if (total == null || total <= 0) {
+              result.success(false);
+              break;
+            }
+            try {
+              const params: NativeReaderOnlineParams = {
+                sourceType: 'online',
+                name: name ?? '',
+                initialPage: initialPage ?? 0,
+                chapter: chapter ?? 1,
+                chapters: chapters ?? [],
+                total: total,
+                extra: extra ?? null,
+              };
+              router.pushUrl({
+                url: 'pages/NativeReader',
+                params: params
+              });
+              result.success(true);
+            } catch (e) {
+              Log.e(TAG, "native_reader_online open failed: " + JSON.stringify(e));
+              result.success(false);
+            }
+            break;
+          }
+          default:
+            result.notImplemented();
+            break;
+        }
+      }
+    });
+    Log.i(TAG, "venera/native_reader_online channel registered");
+  }
+
+  /**
+   * 供 NativeReader 页面调用：请求在线漫画单张图片的字节。
+   * 通过 invokeMethod('getImage') 反向调用 Dart 侧，回调返回 Uint8Array。
+   */
+  static requestOnlineImage(
+    index: number,
+    chapter: number,
+    onSuccess: (bytes: Uint8Array) => void,
+    onError: () => void,
+  ): void {
+    const channel = EntryAbility.nativeReaderOnlineChannel;
+    if (channel == null) {
+      onError();
+      return;
+    }
+    interface GetImageArgs {
+      index: number;
+      chapter: number;
+    }
+    const args: GetImageArgs = { index: index, chapter: chapter };
+    const callback: MethodResult = {
+      success: (result: Any) => {
+        if (result instanceof Uint8Array) {
+          onSuccess(result);
+        } else {
+          onError();
+        }
+      },
+      error: (errorCode: string, errorMessage: string, errorDetails: Any) => {
+        Log.e(TAG, "native_reader_online getImage error: " + errorCode + " " + errorMessage);
+        onError();
+      },
+      notImplemented: () => {
+        Log.e(TAG, "native_reader_online getImage not implemented");
+        onError();
+      }
+    };
+    channel.invokeMethod('getImage', args, callback);
+  }
+
+  /**
+   * 供 NativeReader 页面调用：把在线漫画当前阅读页码回传给 Dart 侧（onProgress）。
+   */
+  static reportOnlineProgress(page: number, total: number, chapter: number): void {
+    const channel = EntryAbility.nativeReaderOnlineChannel;
+    if (channel == null) {
+      return;
+    }
+    interface OnlineProgress {
+      page: number;
+      total: number;
+      chapter: number;
+    }
+    const progress: OnlineProgress = { page: page, total: total, chapter: chapter };
+    try {
+      channel.invokeMethod('onProgress', progress);
+      Log.i(TAG, `native_reader_online onProgress: page=${page}, total=${total}, chapter=${chapter}`);
+    } catch (e) {
+      Log.e(TAG, "native_reader_online onProgress push failed: " + JSON.stringify(e));
+    }
+  }
+
+  /**
+   * 供 NativeReader 页面调用：在线漫画切章时回传目标章节号（onChapterChange）。
+   * PoC 阶段 Dart 侧只记录日志，不真正加载新章节。
+   */
+  static reportOnlineChapterChange(chapter: number): void {
+    const channel = EntryAbility.nativeReaderOnlineChannel;
+    if (channel == null) {
+      return;
+    }
+    interface OnlineChapterChange {
+      chapter: number;
+    }
+    const change: OnlineChapterChange = { chapter: chapter };
+    try {
+      channel.invokeMethod('onChapterChange', change);
+      Log.i(TAG, `native_reader_online onChapterChange: chapter=${chapter}`);
+    } catch (e) {
+      Log.e(TAG, "native_reader_online onChapterChange push failed: " + JSON.stringify(e));
+    }
   }
 
   /**

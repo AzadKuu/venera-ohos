@@ -408,6 +408,20 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
             useDeviceSettings: useDeviceSpecificSettings,
           ).toSliver(),
+        if (App.isOhos)
+          _SwitchSetting(
+            title: "Native Reader (online, experimental)".tl,
+            subtitle:
+                "Use native ArkTS reader with ImageKnife for online comics (experimental)"
+                    .tl,
+            settingKey: 'useNativeReaderForOnline',
+            onChanged: () {
+              widget.onChanged?.call('useNativeReaderForOnline');
+            },
+            comicId: isEnabledSpecificSettings ? widget.comicId : null,
+            comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
+            useDeviceSettings: useDeviceSpecificSettings,
+          ).toSliver(),
         if ((App.isAndroid || App.isOhos) && !_isNativeReaderForLocal)
           _SwitchSetting(
             title: 'Turn page by volume keys'.tl,

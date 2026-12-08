@@ -126,6 +126,7 @@ class Appdata with Init {
     "enableAiSuperResolution",
     "enableSmartGrip",
     "useNativeReaderForLocal",
+    "useNativeReaderForOnline",
   ];
 
   static const _archiveSyncFields = [
@@ -315,6 +316,8 @@ class Settings with ChangeNotifier {
         true, // HarmonyOS smart grip: switch sidebar side by holding hand
     'useNativeReaderForLocal':
         false, // use native ArkTS reader for local comics (HarmonyOS only)
+    'useNativeReaderForOnline':
+        false, // use native ArkTS reader for online comics (HarmonyOS only, experimental)
   };
 
   operator [](String key) {

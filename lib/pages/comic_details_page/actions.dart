@@ -140,6 +140,13 @@ abstract mixin class _ComicPageActions {
             return;
           }
         }
+        // 原生阅读器（在线漫画）：Dart 取字节 + ArkTS 渲染，失败时回退 Flutter。
+        if (NativeReaderOnline.isAvailable && comic.comicType != ComicType.local) {
+          final opened = await _openNativeReaderOnline(ep, page);
+          if (opened) {
+            return;
+          }
+        }
         await _openFlutterReader(ep, page, group, readerHistory);
       } finally {
         isReading = false;
@@ -218,6 +225,43 @@ abstract mixin class _ComicPageActions {
     }
 
     return await openChapter(chapterEp, page ?? 1);
+  }
+
+  /// 打开原生阅读器（在线漫画，Dart 取字节 + ArkTS 渲染）。
+  ///
+  /// 返回 true 表示已成功打开原生阅读器，false 时由调用方回退到 Flutter 阅读器。
+  Future<bool> _openNativeReaderOnline([int? ep, int? page]) async {
+    try {
+      final chapters = comic.chapters;
+      if (chapters == null || chapters.length == 0) {
+        return false;
+      }
+      if (comicSource.loadComicPages == null) {
+        return false;
+      }
+      final chapterEp = ep ?? 1;
+      final eid = chapters.ids.elementAt(chapterEp - 1);
+      final res = await comicSource.loadComicPages!(comic.id, eid);
+      if (res.error || res.data.isEmpty) {
+        return false;
+      }
+      final initialPage = (page ?? 1) > 0 ? (page ?? 1) - 1 : 0;
+      return await NativeReaderOnline.openOnline(
+        sourceKey: comic.sourceKey,
+        cid: comic.id,
+        eid: eid,
+        name: comic.title,
+        imageKeys: res.data,
+        initialPage: initialPage,
+        chapters: chapters.titles.toList(),
+        chapter: chapterEp,
+        extra: null,
+        history: history,
+      );
+    } catch (e) {
+      Log.error("ComicPage", "native reader online failed, fallback: $e");
+      return false;
+    }
   }
 
   /// 打开 Flutter 阅读器（原有逻辑）。
